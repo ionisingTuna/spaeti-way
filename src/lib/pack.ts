@@ -11,6 +11,7 @@ import type { CardPayment, Spati } from "./spati";
 
 export interface BerlinPack {
   generatedAt: string;
+  asOf: number | null;
   count: number;
   spatis: Spati[];
 }
@@ -28,6 +29,7 @@ type PackRow = [
 
 export function decodePack(payload: {
   generatedAt?: string;
+  osmBaseTimestamp?: string;
   count?: number;
   spatis?: PackRow[];
 }): BerlinPack {
@@ -47,7 +49,9 @@ export function decodePack(payload: {
       card: card === "yes" || card === "no" ? (card as CardPayment) : undefined,
     });
   }
+  const asOf = Date.parse(payload.osmBaseTimestamp ?? "");
   return {
+    asOf: Number.isFinite(asOf) ? asOf : null,
     generatedAt: payload.generatedAt ?? "unknown date",
     count: spatis.length,
     spatis,
