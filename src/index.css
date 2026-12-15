@@ -282,3 +282,11 @@ button:active:not(:disabled) { transform: scale(0.98); }
   transition: none !important;
   scroll-behavior: auto !important;
 }
+
+/* Keep the street poster and radar visible with the newer controls. */
+.berlin-root { background-image: radial-gradient(#715e8b35 .8px, transparent .8px); background-size: 8px 8px; }
+.reconciled-radar { border: 2px solid var(--ink); border-radius: 10px; padding: 12px; box-shadow: 3px 4px var(--ink); background: var(--paper); }
+.berlin-root.bg-\[\#171126\] .reconciled-radar { background: #21192f; border-color: #715e8b; }
+@media (prefers-color-scheme: dark) { .reconciled-radar { background: #21192f; border-color: #715e8b; } }
+
+.reconciled-radar .dial-stage { overflow: clip; }
