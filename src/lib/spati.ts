@@ -74,10 +74,12 @@ export function parseOverpass(payload: unknown): Spati[] {
   return spatis;
 }
 
-const ENDPOINTS = [
-  "https://overpass-api.de/api/interpreter",
-  "https://overpass.kumi.systems/api/interpreter",
-];
+const BERLIN_ENDPOINT = "https://overpass-ber.bbbike.org/v1.0/osm-001/api/interpreter";
+const GLOBAL_ENDPOINT = "https://overpass.private.coffee/api/interpreter";
+
+function inBerlinArea(at: LatLon): boolean {
+  return at.lat >= 52.33 && at.lat <= 52.68 && at.lon >= 13.08 && at.lon <= 13.77;
+}
 
 export async function fetchSpatis(
   centre: LatLon,
@@ -85,23 +87,29 @@ export async function fetchSpatis(
   fetchFn: typeof fetch = fetch,
 ): Promise<Spati[]> {
   const query = buildOverpassQuery(centre, radiusM);
-  let lastError: unknown = null;
-  for (const endpoint of ENDPOINTS) {
+  const endpoints = inBerlinArea(centre) ? [BERLIN_ENDPOINT, GLOBAL_ENDPOINT] : [GLOBAL_ENDPOINT];
+  for (const endpoint of endpoints) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6500);
     try {
       const response = await fetchFn(endpoint, {
         method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: `data=${encodeURIComponent(query)}`,
+        body: new URLSearchParams({ data: query }),
+        signal: controller.signal,
       });
-      if (!response.ok) throw new Error(`Overpass answered ${response.status}`);
-      return parseOverpass(await response.json());
-    } catch (error) {
-      lastError = error;
+      if (!response.ok) continue;
+      const payload: unknown = await response.json();
+      if (!payload || typeof payload !== "object" ||
+        !("elements" in payload) || !Array.isArray(payload.elements) ||
+        ("remark" in payload && typeof payload.remark === "string" && payload.remark.trim())) continue;
+      return parseOverpass(payload);
+    } catch {
+      // Timeouts, XML error pages and bad JSON are upstream failures, not empty shop searches.
+    } finally {
+      clearTimeout(timer);
     }
   }
-  throw lastError instanceof Error
-    ? lastError
-    : new Error("Could not reach OpenStreetMap");
+  throw new Error("Live shop data is temporarily unavailable.");
 }
 
 export function rankSpatis(
@@ -163,4 +171,43 @@ export function loadCache(
   } catch {
     return null;
   }
+}
+
+interface BerlinPack {
+  fetchedAt: number;
+  spatis: Spati[];
+}
+
+export function decodeBerlinPack(payload: unknown): BerlinPack | null {
+  if (!payload || typeof payload !== "object") return null;
+  const source = payload as { osmBaseTimestamp?: string; spatis?: unknown[] };
+  const fetchedAt = Date.parse(source.osmBaseTimestamp ?? "");
+  if (!Number.isFinite(fetchedAt) || !Array.isArray(source.spatis)) return null;
+  const spatis: Spati[] = [];
+  for (const row of source.spatis) {
+    if (!Array.isArray(row)) continue;
+    const [id, name, lat, lon, hours, street] = row;
+    if (typeof id !== "string" || typeof name !== "string" ||
+        typeof lat !== "number" || typeof lon !== "number" ||
+        !Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) continue;
+    spatis.push({ id, name, lat, lon, openingHours: typeof hours === "string" ? hours : undefined,
+      street: typeof street === "string" ? street : undefined });
+  }
+  return spatis.length ? { fetchedAt, spatis } : null;
+}
+
+let berlinPack: Promise<BerlinPack | null> | null = null;
+
+export async function nearbyBerlinPack(centre: LatLon): Promise<BerlinPack | null> {
+  if (!inBerlinArea(centre)) return null;
+  berlinPack ??= fetch(`${import.meta.env.BASE_URL}berlin-pack.json`)
+    .then(async (response) => response.ok ? decodeBerlinPack(await response.json()) : null)
+    .catch(() => null);
+  const pack = await berlinPack;
+  if (!pack) {
+    berlinPack = null;
+    return null;
+  }
+  const spatis = pack.spatis.filter((shop) => distanceMeters(centre, shop) <= 2000);
+  return spatis.length ? { ...pack, spatis } : null;
 }
