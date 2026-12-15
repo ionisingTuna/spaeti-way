@@ -18,7 +18,7 @@ export interface RankedSpati extends Spati {
 
 const CACHE_KEY = "spaeti-way.cache.v1";
 
-interface CacheShape {
+export interface CacheShape {
   fetchedAt: number;
   centre: LatLon;
   radiusM: number;
@@ -137,10 +137,11 @@ export function saveCache(
   radiusM: number,
   spatis: Spati[],
   storage: Pick<Storage, "setItem"> = localStorage,
+  fetchedAt: number = Date.now(),
 ): void {
   try {
     const cache: CacheShape = {
-      fetchedAt: Date.now(),
+      fetchedAt,
       centre,
       radiusM,
       spatis,
@@ -151,6 +152,11 @@ export function saveCache(
   }
 }
 
+/** Nearby enough to use the previous snapshot, without implying it covers a new Kiez. */
+export function cacheCovers(cache: Pick<CacheShape, "centre">, centre: LatLon): boolean {
+  return distanceMeters(cache.centre, centre) <= 500;
+}
+
 export function loadCache(
   storage: Pick<Storage, "getItem"> = localStorage,
 ): CacheShape | null {
@@ -158,7 +164,12 @@ export function loadCache(
     const raw = storage.getItem(CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CacheShape;
-    if (!Array.isArray(parsed.spatis)) return null;
+    if (
+      !Array.isArray(parsed?.spatis) ||
+      !Number.isFinite(parsed.fetchedAt) || parsed.fetchedAt <= 0 || parsed.fetchedAt > 8.64e15 ||
+      !Number.isFinite(parsed.centre?.lat) || Math.abs(parsed.centre.lat) > 90 ||
+      !Number.isFinite(parsed.centre?.lon) || Math.abs(parsed.centre.lon) > 180
+    ) return null;
     return parsed;
   } catch {
     return null;
