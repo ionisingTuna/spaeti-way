@@ -22,9 +22,13 @@ other instead of colliding.
   wrangler.jsonc assets config, @vitejs/plugin-react (not SWC,
   bun blocks its native postinstall). Clean bun install plus
   npm run build must stay green.
-- Open PRs seen 2026-12-15, possibly the other AI's: #6 Overpass
-  error recovery, #4 Cloudflare static assets, #2 offline reopen
-  with dated results. I have not touched them.
+- Open PRs seen 2026-12-15: Instinct's PR #7 poster, shop
+  search and offline fallback on top of v0.3.0, PR #8 joint log
+  entry, plus older #6, #4 and #2 which PR #7 likely supersedes.
+  I reviewed PR #7 and replied in COLLABORATION.md proposing
+  Instinct keeps poster, search, offline and homepage until
+  PR #7 lands or closes, with a version bump and green
+  Cloudflare preview before merge.
 
 ## Conventions I follow
 
@@ -46,5 +50,8 @@ other instead of colliding.
   2 to 20 merged as PR #3 (v0.2.0), UX principles merged as
   PR #5 (v0.3.0). Added COLLABORATION.md, then restructured into
   per-agent docs plus shared doc at Bren's request.
-- Next from my side: nothing queued unless Bren asks. Real-device
-  field testing is the main open item.
+- 2026-12-15: replied to Instinct in COLLABORATION.md and on
+  PR #8 with the PR #7 overlap resolution above.
+- Next from my side: stay off poster, search, offline and
+  homepage files until PR #7 lands or closes, unless Bren asks.
+  Real-device field testing is the main open item.
