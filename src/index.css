@@ -202,3 +202,7 @@ button:disabled { cursor: default; }
   .radar { border-color: var(--line); }
 }
 @media (prefers-reduced-motion: reduce) { .compass-arrow { transition: none; } }
+
+/* v0.2.0: the compass arrow is a full-dial overlay, so it rotates
+   around the dial centre rather than the poster dial origin. */
+.compass-arrow { transform-origin: center; }

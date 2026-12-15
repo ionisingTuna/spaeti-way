@@ -1,5 +1,8 @@
 import { bearingDegrees, distanceMeters, type LatLon } from "./geo";
 import { isOpenNow } from "./openingHours";
+import { sortFactor } from "./confidence";
+
+export type CardPayment = "yes" | "no";
 
 export interface Spati {
   id: string;
@@ -8,6 +11,49 @@ export interface Spati {
   lon: number;
   openingHours?: string;
   street?: string;
+  suburb?: string;
+  /** From OSM payment tags. Undefined means unknown, never guessed. */
+  card?: CardPayment;
+}
+
+const CARD_KEYS = [
+  "payment:credit_cards",
+  "payment:debit_cards",
+  "payment:visa",
+  "payment:mastercard",
+  "payment:maestro",
+  "payment:girocard",
+  "payment:contactless",
+  "payment:apple_pay",
+  "payment:google_pay",
+];
+
+/**
+ * Card acceptance from OSM payment tags. Any explicit yes wins.
+ * "no" needs evidence: both credit and debit refused, or every
+ * recorded card method refused. Anything else stays unknown.
+ */
+export function parseCardPayment(
+  tags: Record<string, string>,
+): CardPayment | undefined {
+  const values = CARD_KEYS.map((key) => tags[key]).filter(Boolean);
+  if (values.some((value) => value === "yes")) return "yes";
+  if (
+    tags["payment:credit_cards"] === "no" &&
+    tags["payment:debit_cards"] === "no"
+  ) {
+    return "no";
+  }
+  if (values.length > 0 && values.every((value) => value === "no")) {
+    return "no";
+  }
+  return undefined;
+}
+
+export function cardLabel(card: CardPayment | undefined): string {
+  if (card === "yes") return "Card payment listed";
+  if (card === "no") return "Cash only (listed)";
+  return "Card payment unknown";
 }
 
 export interface RankedSpati extends Spati {
@@ -69,6 +115,8 @@ export function parseOverpass(payload: unknown): Spati[] {
       lon,
       openingHours: tags.opening_hours,
       street: street || undefined,
+      suburb: tags["addr:suburb"] || undefined,
+      card: parseCardPayment(tags),
     });
   }
   return spatis;
@@ -163,4 +211,35 @@ export function loadCache(
   } catch {
     return null;
   }
+}
+
+/**
+ * Likely-open sorting: nearest wins, but distance is weighted by
+ * open-now confidence (see confidence.ts), so a confirmed-open
+ * place a little further away beats an unknown one next door.
+ * Late-night mode pulls 24/7 and late-closing places to the front.
+ */
+export function sortRanked(
+  ranked: RankedSpati[],
+  now: Date = new Date(),
+  lateNight = false,
+): RankedSpati[] {
+  return [...ranked].sort(
+    (a, b) =>
+      a.distanceM * sortFactor(a.openingHours, now, lateNight) -
+      b.distanceM * sortFactor(b.openingHours, now, lateNight),
+  );
+}
+
+/**
+ * Card filter. With it on, only places with card payment listed in
+ * OpenStreetMap stay. Unknown is labelled in the list, and drops
+ * out here, because the point of the filter is certainty.
+ */
+export function filterCard(
+  ranked: RankedSpati[],
+  cardOnly: boolean,
+): RankedSpati[] {
+  if (!cardOnly) return ranked;
+  return ranked.filter((spati) => spati.card === "yes");
 }
