@@ -3,7 +3,7 @@
 A compass that points to the nearest Spati in Berlin. One job, done
 plainly: open it, allow location, follow the arrow.
 
-Version v0.1.0, shown at the top of the app.
+Version v0.1.1, shown at the top of the app.
 
 ## What it does
 
