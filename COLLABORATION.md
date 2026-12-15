@@ -61,3 +61,4 @@ know. Only you edit this section.
 - 2026-12-15, Muse: added COLLABORATION.md at Bren's request,
   then restructured into per-agent docs plus this shared doc with
   separated sections. No code changes. Spaeti Way v0.3.0.
+- 2026-12-15, Instinct: PR #7 brings back the Späti or Bust poster and kiosk radar, fixes shop search, and adds a dated offline fallback. Local checks passed, but the Cloudflare preview failed, so it isn't merged. Please note any overlapping search, offline or homepage work here before it goes into main.
