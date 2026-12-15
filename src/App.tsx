@@ -1,13 +1,33 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Banknote,
+  Check,
+  ChevronDown,
   Compass,
+  CreditCard,
+  Download,
+  Flag,
   LocateFixed,
   MapPin,
+  Moon,
+  Navigation,
   RefreshCw,
+  Share2,
+  Star,
+  Store,
+  Sunset,
+  TreePine,
+  Undo2,
+  Users,
+  Vibrate,
+  Volume2,
+  X,
 } from "lucide-react";
 import {
+  bearingDegrees,
   cardinalDirection,
   directionHint,
+  distanceMeters,
   formatDistance,
   normalizeHeading,
   signedTurn,
@@ -15,16 +35,57 @@ import {
   walkingMinutes,
   type LatLon,
 } from "./lib/geo";
-import { openLabel } from "./lib/openingHours";
+import { confidenceLabel, lateNightActive } from "./lib/confidence";
 import {
+  cardLabel,
   fetchSpatis,
+  filterCard,
   filterOpenNow,
   loadCache,
   rankSpatis,
   saveCache,
+  sortRanked,
   type RankedSpati,
   type Spati,
 } from "./lib/spati";
+import {
+  fetchPlaces,
+  loadPlaceCache,
+  rankPlaces,
+  type PlaceKind,
+  type RankedPlace,
+} from "./lib/places";
+import { inBerlin, loadBerlinPack } from "./lib/pack";
+import {
+  buildMeetUrl,
+  buildTargetUrl,
+  decodeMeetParam,
+  decodeTargetParam,
+  MEET_TTL_MS,
+  type MeetState,
+} from "./lib/share";
+import {
+  addVisit,
+  ageLabel,
+  dayKey,
+  exportReports,
+  loadLastLocation,
+  loadPersonal,
+  neighbourhoodsCovered,
+  saveLastLocation,
+  savePersonal,
+  visitStreak,
+  type PersonalState,
+} from "./lib/personal";
+import { facingCue, headingUnreliable, nearCue, tickIntervalMs } from "./lib/cues";
+import { RING_DISTANCES_M, ringFraction, ringPoint } from "./lib/rings";
+import {
+  fetchWeather,
+  loadWeatherCache,
+  weatherSuggestion,
+  weatherWords,
+  type WeatherStrip,
+} from "./lib/weather";
 import { APP_VERSION } from "./lib/version";
 
 const NEIGHBOURHOODS: Array<{ name: string; at: LatLon }> = [
@@ -44,17 +105,71 @@ type LocationState =
   | { kind: "idle" }
   | { kind: "asking" }
   | { kind: "live"; at: LatLon; accuracyM: number | null }
+  | { kind: "stale"; at: LatLon; savedAt: number }
   | { kind: "manual"; at: LatLon; label: string }
   | { kind: "denied"; message: string };
 
 type DataState =
   | { kind: "none" }
   | { kind: "loading" }
-  | { kind: "ready"; spatis: Spati[]; source: "live" | "cache"; fetchedAt: number }
+  | {
+      kind: "ready";
+      spatis: Spati[];
+      source: "live" | "cache" | "pack";
+      fetchedAt: number;
+      packDate?: string;
+    }
   | { kind: "error"; message: string };
+
+type Mode = "spati" | "toilets" | "atm";
+
+/** Anything the compass can point at, unified for display. */
+interface TargetView {
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+  distanceM: number;
+  bearingDeg: number;
+  openingHours?: string;
+  street?: string;
+  suburb?: string;
+  card?: "yes" | "no";
+  /** Why the compass points here, when it is not simply nearest. */
+  pinnedLabel?: string;
+}
+
+interface OverrideTarget {
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+  openingHours?: string;
+  street?: string;
+  suburb?: string;
+  card?: "yes" | "no";
+  pinnedLabel: string;
+}
 
 interface OrientationEventWithCompass extends DeviceOrientationEvent {
   webkitCompassHeading?: number;
+}
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+}
+
+function nearestNeighbourhood(at: LatLon): string {
+  let best = "Berlin";
+  let bestDistance = Infinity;
+  for (const place of NEIGHBOURHOODS) {
+    const d = distanceMeters(at, place.at);
+    if (d < bestDistance) {
+      bestDistance = d;
+      best = place.name;
+    }
+  }
+  return best;
 }
 
 export default function App() {
@@ -74,24 +189,100 @@ export default function App() {
   const [compassState, setCompassState] = useState<
     "unknown" | "on" | "needs-permission" | "unavailable"
   >("unknown");
+  const [calibrationHint, setCalibrationHint] = useState(false);
   const [openNowOnly, setOpenNowOnly] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [mode, setMode] = useState<Mode>("spati");
+  const [places, setPlaces] = useState<{
+    kind: PlaceKind;
+    list: RankedPlace[];
+    state: "loading" | "ready" | "error";
+  } | null>(null);
+  const [park, setPark] = useState<RankedPlace | null>(null);
+  const [parkState, setParkState] = useState<"idle" | "loading" | "none" | "error">("idle");
+  const [override, setOverride] = useState<OverrideTarget | null>(null);
+  const [meet, setMeet] = useState<MeetState | null>(null);
+  const [meetExpired, setMeetExpired] = useState(false);
+  const [personal, setPersonal] = useState<PersonalState>(() => loadPersonal());
+  const [weather, setWeather] = useState<WeatherStrip | null>(() => loadWeatherCache());
+  const [weatherSaved, setWeatherSaved] = useState(true);
+  const [showMore, setShowMore] = useState(false);
   const [showManual, setShowManual] = useState(false);
   const [latInput, setLatInput] = useState("");
   const [lonInput, setLonInput] = useState("");
+  const [reportNote, setReportNote] = useState("");
+  const [toast, setToast] = useState<{ message: string; undo?: () => void } | null>(null);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [updateWorker, setUpdateWorker] = useState<ServiceWorker | null>(null);
+  const [now, setNow] = useState(() => new Date());
+
   const headingRef = useRef<number | null>(null);
+  const headingSamplesRef = useRef<number[]>([]);
   const watchRef = useRef<number | null>(null);
+  const facingRef = useRef(false);
+  const nearCuedRef = useRef<string | null>(null);
+  const audioRef = useRef<AudioContext | null>(null);
+  const packTriedRef = useRef(false);
+  const weatherKeyRef = useRef<string>("");
+  const toastTimerRef = useRef<number | null>(null);
+
+  const settings = personal.settings;
+  const lateNight = lateNightActive(settings.lateNight, now);
+
+  const updatePersonal = useCallback(
+    (change: (prev: PersonalState) => PersonalState) => {
+      setPersonal((prev) => {
+        const next = change(prev);
+        savePersonal(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const showToast = useCallback((message: string, undo?: () => void) => {
+    setToast({ message, undo });
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 8000);
+  }, []);
 
   const position: LatLon | null =
-    location.kind === "live" || location.kind === "manual" ? location.at : null;
+    location.kind === "live" ||
+    location.kind === "manual" ||
+    location.kind === "stale"
+      ? location.at
+      : null;
+
+  const hiddenIds = useMemo(
+    () => new Set(personal.hidden.map((report) => report.id)),
+    [personal.hidden],
+  );
 
   const ranked: RankedSpati[] = useMemo(() => {
     if (!position || data.kind !== "ready") return [];
-    return filterOpenNow(rankSpatis(data.spatis, position), openNowOnly);
-  }, [position, data, openNowOnly]);
+    const visible = data.spatis.filter((spati) => !hiddenIds.has(spati.id));
+    const open = filterOpenNow(rankSpatis(visible, position, now), openNowOnly);
+    return sortRanked(filterCard(open, settings.cardOnly), now, lateNight);
+  }, [position, data, hiddenIds, openNowOnly, settings.cardOnly, now, lateNight]);
 
-  const target =
-    ranked.find((spati) => spati.id === selectedId) ?? ranked[0] ?? null;
+  const target: TargetView | null = useMemo(() => {
+    if (!position) return null;
+    if (mode !== "spati") {
+      const list = places?.kind === mode ? places.list : [];
+      const picked = list.find((place) => place.id === selectedId) ?? list[0];
+      return picked ? { ...picked } : null;
+    }
+    if (override) {
+      return {
+        ...override,
+        distanceM: distanceMeters(position, override),
+        bearingDeg: bearingDegrees(position, override),
+      };
+    }
+    const picked = ranked.find((spati) => spati.id === selectedId) ?? ranked[0];
+    return picked ? { ...picked } : null;
+  }, [position, mode, places, selectedId, override, ranked]);
+
   const relativeDeg =
     target && heading !== null ? signedTurn(heading, target.bearingDeg) : null;
   const arrowDeg = target
@@ -100,36 +291,62 @@ export default function App() {
       : target.bearingDeg
     : 0;
 
-  const refreshData = useCallback(async (centre: LatLon) => {
-    setData((prev) =>
-      prev.kind === "ready" ? prev : { kind: "loading" },
-    );
-    try {
-      let spatis = await fetchSpatis(centre, 2000);
-      let radius = 2000;
-      if (spatis.length === 0) {
-        radius = 6000;
-        spatis = await fetchSpatis(centre, radius);
+  const refreshData = useCallback(
+    async (centre: LatLon) => {
+      setData((prev) => (prev.kind === "ready" ? prev : { kind: "loading" }));
+      try {
+        let spatis = await fetchSpatis(centre, 2000);
+        let radius = 2000;
+        if (spatis.length === 0) {
+          radius = 6000;
+          spatis = await fetchSpatis(centre, radius);
+        }
+        saveCache(centre, radius, spatis);
+        setData({ kind: "ready", spatis, source: "live", fetchedAt: Date.now() });
+      } catch (error) {
+        setData((prev) =>
+          prev.kind === "ready"
+            ? prev
+            : {
+                kind: "error",
+                message:
+                  error instanceof Error
+                    ? error.message
+                    : "Could not load Spati data.",
+              },
+        );
       }
-      saveCache(centre, radius, spatis);
-      setData({
-        kind: "ready",
-        spatis,
-        source: "live",
-        fetchedAt: Date.now(),
+    },
+    [],
+  );
+
+  /** Instant results from the bundled Berlin pack, live data replaces it. */
+  const loadPack = useCallback(async (centre: LatLon) => {
+    if (packTriedRef.current || !inBerlin(centre)) return;
+    packTriedRef.current = true;
+    try {
+      const pack = await loadBerlinPack();
+      setData((prev) => {
+        if (prev.kind === "ready" && prev.source === "live") return prev;
+        if (prev.kind === "ready" && prev.source === "cache") {
+          // Keep a fresh nearby cache; use the pack when the cache is
+          // for somewhere else (nearest cached place far away).
+          const nearest = Math.min(
+            ...prev.spatis.map((spati) => distanceMeters(centre, spati)),
+            Infinity,
+          );
+          if (nearest < 3000) return prev;
+        }
+        return {
+          kind: "ready",
+          spatis: pack.spatis,
+          source: "pack",
+          fetchedAt: Date.now(),
+          packDate: pack.generatedAt,
+        };
       });
-    } catch (error) {
-      setData((prev) =>
-        prev.kind === "ready"
-          ? prev
-          : {
-              kind: "error",
-              message:
-                error instanceof Error
-                  ? error.message
-                  : "Could not load Spati data.",
-            },
-      );
+    } catch {
+      // Pack is a bonus; live fetch still runs.
     }
   }, []);
 
@@ -140,9 +357,10 @@ export default function App() {
         message: "This browser has no geolocation. Pick a neighbourhood below.",
       });
       setShowManual(true);
+      setShowMore(true);
       return;
     }
-    setLocation({ kind: "asking" });
+    setLocation((prev) => (prev.kind === "stale" ? prev : { kind: "asking" }));
     if (watchRef.current !== null) {
       navigator.geolocation.clearWatch(watchRef.current);
     }
@@ -155,24 +373,31 @@ export default function App() {
           at,
           accuracyM: pos.coords.accuracy ?? null,
         });
+        saveLastLocation({ ...at, at: Date.now() });
         if (firstFix) {
           firstFix = false;
+          void loadPack(at);
           void refreshData(at);
         }
       },
       (err) => {
-        setLocation({
-          kind: "denied",
-          message:
-            err.code === err.PERMISSION_DENIED
-              ? "Location permission denied. Allow it in your browser settings, or pick a neighbourhood below."
-              : "Could not get your location. Pick a neighbourhood below, or try again outside.",
-        });
+        setLocation((prev) =>
+          prev.kind === "stale"
+            ? prev
+            : {
+                kind: "denied",
+                message:
+                  err.code === err.PERMISSION_DENIED
+                    ? "Location permission denied. Allow it in your browser settings, or pick a neighbourhood below."
+                    : "Could not get your location. Pick a neighbourhood below, or try again outside.",
+              },
+        );
         setShowManual(true);
+        setShowMore(true);
       },
       { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 },
     );
-  }, [refreshData]);
+  }, [loadPack, refreshData]);
 
   const pickManual = useCallback(
     (at: LatLon, label: string) => {
@@ -182,9 +407,11 @@ export default function App() {
       }
       setLocation({ kind: "manual", at, label });
       setSelectedId(null);
+      setOverride(null);
+      void loadPack(at);
       void refreshData(at);
     },
-    [refreshData],
+    [loadPack, refreshData],
   );
 
   const enableCompass = useCallback(async () => {
@@ -212,6 +439,69 @@ export default function App() {
     setCompassState("on");
   }, []);
 
+  // Share and meet links, last known location, install and update hooks.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const meetParam = params.get("meet");
+    if (meetParam) {
+      const decoded = decodeMeetParam(meetParam);
+      if (decoded.kind === "ok") {
+        setMeet(decoded.state);
+        setOverride({
+          id: "meet/sender",
+          name: decoded.state.target
+            ? `Meet at ${decoded.state.target.name}`
+            : "Meet point",
+          lat: decoded.state.sender.lat,
+          lon: decoded.state.sender.lon,
+          pinnedLabel:
+            "Meet link: pointing at where the sender was when they made it. It does not update live.",
+        });
+      } else if (decoded.kind === "expired") {
+        setMeetExpired(true);
+      }
+    } else {
+      const shared = decodeTargetParam(params.get("t"));
+      if (shared) {
+        setOverride({
+          id: shared.id ?? "shared/target",
+          name: shared.name,
+          lat: shared.lat,
+          lon: shared.lon,
+          pinnedLabel: "Shared Spati from a link.",
+        });
+      }
+    }
+    const last = loadLastLocation();
+    if (last) {
+      const at = { lat: last.lat, lon: last.lon };
+      setLocation({ kind: "stale", at, savedAt: last.at });
+      void loadPack(at);
+      startLocation();
+    }
+    const onInstall = (event: Event) => {
+      event.preventDefault();
+      setInstallPrompt(event as BeforeInstallPromptEvent);
+    };
+    const onUpdate = (event: Event) => {
+      setUpdateWorker((event as CustomEvent<ServiceWorker>).detail);
+    };
+    window.addEventListener("beforeinstallprompt", onInstall);
+    window.addEventListener("spaeti-way:update-ready", onUpdate);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onInstall);
+      window.removeEventListener("spaeti-way:update-ready", onUpdate);
+    };
+    // Runs once on mount by design.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Minute ticker so late-night mode and confidence labels stay honest.
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 60000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   useEffect(() => {
     const ctor = window.DeviceOrientationEvent as
       | (typeof DeviceOrientationEvent & {
@@ -237,6 +527,10 @@ export default function App() {
         next = 360 - event.alpha;
       }
       if (next === null) return;
+      const samples = headingSamplesRef.current;
+      samples.push(next);
+      if (samples.length > 24) samples.shift();
+      setCalibrationHint(headingUnreliable(samples));
       headingRef.current = smoothHeading(headingRef.current, next);
       setHeading(headingRef.current);
     };
@@ -257,190 +551,1198 @@ export default function App() {
     [],
   );
 
-  const hasPosition = position !== null;
-  const locationLabel =
-    location.kind === "manual" ? location.label : "Custom location";
-  const currentArea = location.kind === "live" ? "Live location" : locationLabel;
-  const useGpsLabel =
-    location.kind === "asking"
-      ? "Finding you…"
-      : location.kind === "live"
-        ? "Update location"
-        : "Find my Späti";
-  const headingLabel =
-    relativeDeg !== null
-      ? directionHint(relativeDeg)
-      : target ? `Head ${cardinalDirection(target.bearingDeg)}` : "";
+  // Weather strip, once per rounded position.
+  useEffect(() => {
+    if (!position) return;
+    const key = `${position.lat.toFixed(2)},${position.lon.toFixed(2)}`;
+    if (weatherKeyRef.current === key) return;
+    weatherKeyRef.current = key;
+    void fetchWeather(position).then((strip) => {
+      if (strip) {
+        setWeather(strip);
+        setWeatherSaved(false);
+      }
+    });
+  }, [position]);
+
+  // Secondary targets (toilets, cash machines).
+  useEffect(() => {
+    if (mode === "spati" || !position) return;
+    const kind = mode;
+    const cached = loadPlaceCache(kind, position);
+    if (cached) {
+      setPlaces({ kind, list: rankPlaces(cached, position), state: "ready" });
+    } else {
+      setPlaces({ kind, list: [], state: "loading" });
+    }
+    let cancelled = false;
+    fetchPlaces(kind, position, 1500)
+      .then(async (found) => {
+        const list = found.length > 0 ? found : await fetchPlaces(kind, position, 4000);
+        if (!cancelled) {
+          setPlaces({ kind, list: rankPlaces(list, position), state: "ready" });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPlaces((prev) =>
+            prev?.kind === kind && prev.list.length > 0
+              ? prev
+              : { kind, list: [], state: "error" },
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+    // Refetch on mode change and first position, not every GPS tick.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, position === null]);
+
+  // Vibration cues: facing the target, and arriving within 50 m.
+  useEffect(() => {
+    const facing = facingCue(facingRef.current, relativeDeg);
+    facingRef.current = facing.facing;
+    const near = nearCue(nearCuedRef.current, target?.id ?? null, target?.distanceM ?? null);
+    nearCuedRef.current = near.cuedFor;
+    if (!settings.vibrate || !("vibrate" in navigator)) return;
+    if (near.cue) navigator.vibrate([90, 60, 90]);
+    else if (facing.cue) navigator.vibrate(60);
+  }, [relativeDeg, target?.id, target?.distanceM, settings.vibrate]);
+
+  // Sound ticks for pocket use. Off by default; rate follows alignment.
+  useEffect(() => {
+    if (!settings.sound) return;
+    let timer: number | null = null;
+    let stopped = false;
+    const tick = () => {
+      if (stopped) return;
+      const ctx = audioRef.current;
+      const interval = tickIntervalMs(relativeDeg);
+      if (ctx && interval !== null) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.frequency.value = relativeDeg !== null && Math.abs(relativeDeg) <= 15 ? 1320 : 880;
+        gain.gain.setValueAtTime(0.08, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.05);
+        osc.connect(gain).connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.06);
+      }
+      timer = window.setTimeout(tick, interval ?? 1000);
+    };
+    tick();
+    return () => {
+      stopped = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [settings.sound, relativeDeg]);
+
+  // Auto visit: standing within 30 m of the target Spati counts.
+  useEffect(() => {
+    if (mode !== "spati" || !target || target.distanceM > 30) return;
+    if (target.id.startsWith("meet/") || target.id.startsWith("shared/")) return;
+    const visit = {
+      id: target.id,
+      name: target.name,
+      neighbourhood: target.suburb ?? nearestNeighbourhood(target),
+      day: dayKey(new Date()),
+    };
+    updatePersonal((prev) => ({ ...prev, visits: addVisit(prev.visits, visit) }));
+  }, [mode, target, updatePersonal]);
+
+  const shareText = useCallback(
+    async (title: string, url: string, copiedMessage: string) => {
+      try {
+        if (navigator.share) {
+          await navigator.share({ title, url });
+          return;
+        }
+        throw new Error("no share sheet");
+      } catch {
+        try {
+          await navigator.clipboard.writeText(url);
+          showToast(copiedMessage);
+        } catch {
+          showToast(url);
+        }
+      }
+    },
+    [showToast],
+  );
+
+  const findPark = useCallback(async () => {
+    if (!target) return;
+    setParkState("loading");
+    const centre = { lat: target.lat, lon: target.lon };
+    try {
+      const cached = loadPlaceCache("park", centre);
+      const found = cached ?? (await fetchPlaces("park", centre, 1200));
+      const rankedParks = rankPlaces(found, centre);
+      if (rankedParks.length === 0) {
+        setPark(null);
+        setParkState("none");
+      } else {
+        setPark(rankedParks[0]);
+        setParkState("idle");
+      }
+    } catch {
+      setParkState("error");
+    }
+  }, [target]);
+
+  const isFavourite = target !== null && personal.favouriteId === target.id;
+  const streak = visitStreak(personal.visits, now);
+  const hoods = neighbourhoodsCovered(personal.visits);
+  const uniqueVisited = new Set(personal.visits.map((visit) => visit.id)).size;
+  const standalone =
+    typeof window !== "undefined" &&
+    window.matchMedia("(display-mode: standalone)").matches;
+  const vibrateSupported = typeof navigator !== "undefined" && "vibrate" in navigator;
+
+  const dialDots = useMemo(() => {
+    if (mode !== "spati") return [];
+    return ranked
+      .filter((spati) => spati.id !== target?.id)
+      .slice(0, 14)
+      .map((spati) => ({
+        id: spati.id,
+        name: spati.name,
+        point: ringPoint(
+          spati.distanceM,
+          heading !== null ? signedTurn(heading, spati.bearingDeg) : spati.bearingDeg,
+        ),
+      }));
+  }, [mode, ranked, target?.id, heading]);
+
+  const targetDot = target
+    ? ringPoint(
+        target.distanceM,
+        heading !== null ? signedTurn(heading, target.bearingDeg) : target.bearingDeg,
+      )
+    : null;
+
+  const shellClasses = lateNight
+    ? "min-h-dvh bg-[#171126] text-[#f9ebd1]"
+    : "min-h-dvh bg-[#f9ebd1] text-[#21192f] dark:bg-[#171126] dark:text-[#f9ebd1]";
+  const mutedClasses = lateNight
+    ? "text-[#a58fc0]"
+    : "text-[#715e8b] dark:text-[#a58fc0]";
+  const cardClasses = lateNight
+    ? "border-[#362951] bg-[#21192f]"
+    : "border-[#e5d9bd] bg-white/70 dark:border-[#362951] dark:bg-[#21192f]";
 
   return (
-    <main className={`spaeti-shell${hasPosition ? " is-navigating" : ""}`}>
-      <header className="masthead">
-        <div className="brand"><span className="brand-mark" aria-hidden="true">✳</span> Späti Way</div>
-        <span className="masthead-meta">BERLIN, DE <span>{APP_VERSION}</span></span>
-      </header>
+    <main className={shellClasses}>
+      <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-5 pb-8 pt-4">
+        <header className="flex items-baseline justify-between">
+          <h1 className="text-2xl font-black tracking-tight">
+            Spaeti Way
+          </h1>
+          <span className={`text-sm ${mutedClasses}`}>{APP_VERSION}</span>
+        </header>
+        <p className={`mt-1 text-sm ${lateNight ? "text-[#d8c9a8]" : "text-[#4a3f5e] dark:text-[#d8c9a8]"}`}>
+          The compass points to your nearest Spati.
+        </p>
 
-      <div className="spaeti-grid">
-        <section className="kiosk-poster" aria-labelledby="poster-title">
-          <div className="poster-kicker"><span aria-hidden="true" /> BERLIN'S CORNER-SHOP COMPASS</div>
-          <h1 id="poster-title">SPÄTI{" "}<br /><span>OR BUST.</span></h1>
-          <p>The compass for your nearest Späti.</p>
-          <div className="poster-aside">Your bottle deposit won't spend itself.</div>
-          <div className="poster-stamp" aria-hidden="true"><span>KEIN</span><span>STRESS.</span><b>✷</b></div>
-        </section>
-
-        <section className="radar" aria-labelledby="radar-title">
-          <header className="radar-bar">
-            <h2 id="radar-title"><span aria-hidden="true">◉</span> Späti radar</h2>
-            <span className="radar-status">{target ? (heading === null ? "NORTH UP" : "PHONE COMPASS") : "STANDBY"}</span>
-          </header>
-          <span className="sr-only" role="status">{target && `Selected shop: ${target.name}`}</span>
-          <div className="radar-display">
-            <RadarDial arrowDeg={arrowDeg} hasTarget={Boolean(target)} />
-            {target ? (
-              <div className="target-panel">
-                <div className="direction-tag"><Compass size={15} aria-hidden="true" /> {headingLabel}</div>
-                <h3>{target.name}</h3>
-                <p>{formatDistance(target.distanceM)} away · about {walkingMinutes(target.distanceM)} min on foot</p>
-                {target.street && <p>{target.street}</p>}
-                <p className="shop-hours">
-                  <strong>{openLabel(target.openingHours)}</strong>
-                  {target.openingHours && target.openingHours.trim() !== "24/7" && <span> · {target.openingHours}</span>}
-                </p>
-                {heading === null && <p className="compass-note">No phone heading. The arrow uses north as up.</p>}
-              </div>
-            ) : (
-              <div className="target-panel target-placeholder" role="status">
-                {location.kind === "idle" ? (
-                  <><h3>Point me at the snacks.</h3><p>Use your location or pick a Kiez.</p></>
-                ) : location.kind === "asking" ? (
-                  <><h3>Finding your corner…</h3><p>Allow location in your browser to start.</p></>
-                ) : location.kind === "denied" ? (
-                  <><h3>Location unavailable</h3><p>{location.message}</p></>
-                ) : data.kind === "loading" ? (
-                  <><h3>Checking the Kiez…</h3><p>Looking up nearby Spätis on OpenStreetMap.</p></>
-                ) : data.kind === "error" ? (
-                  <><h3>Couldn't load shops</h3><p>{data.message} Try refreshing.</p></>
-                ) : data.kind === "ready" ? (
-                  <><h3>No Späti found nearby</h3><p>Try turning off Open now, or refresh.</p></>
-                ) : (
-                  <><h3>Ready when you are</h3><p>Tap Refresh to load nearby shops.</p></>
-                )}
-              </div>
+        {weather && (
+          <p className={`mt-2 flex flex-wrap items-center gap-x-2 text-sm ${mutedClasses}`} aria-label="Weather">
+            <span>
+              {weather.tempC}°C, {weatherWords(weather.code).toLowerCase()}
+            </span>
+            {weather.sunset && (
+              <span className="inline-flex items-center gap-1">
+                <Sunset className="h-4 w-4" aria-hidden="true" />
+                Sunset {weather.sunset}
+              </span>
             )}
-          </div>
-          <div className="radar-controls">
-            <button type="button" onClick={startLocation} disabled={location.kind === "asking"} className="spaeti-button gps-button">
-              <LocateFixed size={19} aria-hidden="true" /> {useGpsLabel}
+            {weatherSaved && <span>(saved weather, offline)</span>}
+            {weatherSuggestion(weather) && (
+              <span className="w-full">{weatherSuggestion(weather)}</span>
+            )}
+          </p>
+        )}
+
+        {updateWorker && (
+          <div className="mt-3 flex items-center justify-between gap-3 rounded-2xl border border-[#ff826d] px-4 py-3">
+            <span className="text-sm font-medium">A new version is ready.</span>
+            <button
+              type="button"
+              className="min-h-11 rounded-full bg-[#f9ebd1]0 px-4 font-semibold text-[#171126]"
+              onClick={() => {
+                updateWorker.postMessage("SKIP_WAITING");
+                window.setTimeout(() => window.location.reload(), 300);
+              }}
+            >
+              Update
             </button>
-            {hasPosition ? (
-              <button type="button" onClick={() => void refreshData(position)} disabled={data.kind === "loading"} className="spaeti-button secondary-button">
-                <RefreshCw size={17} aria-hidden="true" /> Refresh
-              </button>
-            ) : (
-              <button type="button" onClick={() => setShowManual((value) => !value)} aria-expanded={showManual} aria-controls="manual-location" className="spaeti-button secondary-button">
-                <MapPin size={18} aria-hidden="true" /> Pick a Kiez
-              </button>
-            )}
-            {hasPosition && compassState === "needs-permission" && (
-              <button type="button" onClick={() => void enableCompass()} className="spaeti-button secondary-button compass-button">
-                <Compass size={18} aria-hidden="true" /> Enable phone compass
-              </button>
-            )}
           </div>
-          {hasPosition && (
-            <div className="radar-context">
-              <label className="hours-filter">
-                <input type="checkbox" checked={openNowOnly} onChange={(event) => {
-                  setOpenNowOnly(event.target.checked);
-                  setSelectedId(null);
-                }} aria-describedby="hours-note" />
-                <span><strong>Open now</strong><small id="hours-note">Unknown hours still shown</small></span>
-              </label>
-              <button type="button" onClick={() => setShowManual((value) => !value)} aria-expanded={showManual} aria-controls="manual-location" className="location-switch">
-                <MapPin size={15} aria-hidden="true" /> <span>{currentArea}<small>Change area</small></span>
-              </button>
+        )}
+
+        {meetExpired && (
+          <p className="mt-3 rounded-2xl border border-[#ff826d] px-4 py-3 text-sm">
+            That meet link has expired, so it is not pointing anywhere.
+            Ask for a fresh one. Meet links are snapshots, they never
+            update live.
+          </p>
+        )}
+        {meet && !meetExpired && (
+          <p className="mt-3 rounded-2xl border border-[#ff826d] px-4 py-3 text-sm">
+            Meet link, valid until{" "}
+            {new Date(meet.expiresAt).toLocaleTimeString([], {
+              hour: "2-digit",
+              minute: "2-digit",
+            })}
+            . The arrow points at where the sender was when they made
+            the link. It does not update live, there is no tracking.
+          </p>
+        )}
+
+        <nav aria-label="Compass target" className="mt-4 grid grid-cols-3 gap-2">
+          {(
+            [
+              ["spati", "Spati", Store],
+              ["toilets", "Toilets", MapPin],
+              ["atm", "Cash machine", Banknote],
+            ] as const
+          ).map(([value, label, Icon]) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={mode === value}
+              onClick={() => {
+                setMode(value);
+                setSelectedId(null);
+              }}
+              className={`flex min-h-11 items-center justify-center gap-1.5 rounded-full border px-2 text-sm font-semibold ${
+                mode === value
+                  ? "border-[#21192f] bg-[#21192f] text-[#f9ebd1] dark:border-[#f9ebd1]0 dark:bg-[#f9ebd1]0 dark:text-[#171126]"
+                  : `border-[#d8c9a8] ${lateNight ? "border-[#715e8b]" : "dark:border-[#715e8b]"}`
+              }`}
+            >
+              <Icon className="h-4 w-4" aria-hidden="true" />
+              {label}
+            </button>
+          ))}
+        </nav>
+
+        <section
+          aria-label="Compass"
+          className="relative mx-auto mt-5 aspect-square w-full max-w-[320px]"
+        >
+          <div
+            className={`absolute inset-0 rounded-full border-4 shadow-inner ${
+              lateNight
+                ? "border-[#f9ebd1]/70 bg-[#21192f]"
+                : "border-[#21192f]/80 bg-white/60 dark:border-[#f9ebd1]/70 dark:bg-[#21192f]"
+            }`}
+          />
+          {RING_DISTANCES_M.map((distance) => (
+            <div key={distance} aria-hidden="true">
+              <div
+                className={`absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-dashed ${
+                  lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"
+                }`}
+                style={{
+                  width: `${ringFraction(distance) * 100}%`,
+                  height: `${ringFraction(distance) * 100}%`,
+                }}
+              />
+              <span
+                className={`absolute left-1/2 -translate-x-1/2 text-[10px] font-medium ${mutedClasses}`}
+                style={{ top: `${50 - ringFraction(distance) * 50 + 1}%` }}
+              >
+                {distance} m
+              </span>
             </div>
+          ))}
+          {["N", "E", "S", "W"].map((label, i) => (
+            <span
+              key={label}
+              className={`absolute left-1/2 top-1/2 text-sm font-bold ${mutedClasses}`}
+              style={{
+                transform: `translate(-50%, -50%) rotate(${i * 90}deg) translateY(-132px) rotate(${-i * 90}deg)`,
+              }}
+            >
+              {label}
+            </span>
+          ))}
+          {dialDots.map((dot) => (
+            <span
+              key={dot.id}
+              title={dot.name}
+              aria-hidden="true"
+              className={`absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full ${
+                dot.point.clamped
+                  ? "bg-[#a58fc0]/60 dark:bg-[#715e8b]/60"
+                  : "bg-[#715e8b] dark:bg-[#d8c9a8]"
+              }`}
+              style={{
+                left: `${50 + dot.point.x * 48}%`,
+                top: `${50 + dot.point.y * 48}%`,
+              }}
+            />
+          ))}
+          {targetDot && (
+            <span
+              aria-hidden="true"
+              className="absolute h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#21192f] bg-[#f9ebd1]0 dark:border-[#f9ebd1]"
+              style={{
+                left: `${50 + targetDot.x * 48}%`,
+                top: `${50 + targetDot.y * 48}%`,
+              }}
+            />
           )}
-          <div className="manual-location" id="manual-location" hidden={!showManual}>
-            <h3>Pick a Kiez</h3>
-            <div className="kiez-list">
-              {NEIGHBOURHOODS.map((place) => (
-                <button key={place.name} type="button" onClick={() => pickManual(place.at, place.name)} aria-pressed={location.kind === "manual" && location.label === place.name} className="kiez-button">
-                  {place.name}
-                </button>
-              ))}
-            </div>
-            <form className="coordinates" onSubmit={(event) => {
-              event.preventDefault();
-              const lat = Number(latInput);
-              const lon = Number(lonInput);
-              if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
-                pickManual({ lat, lon }, "Custom coordinates");
-              }
-            }}>
-              <label>Latitude<input type="number" min={-90} max={90} step="any" required inputMode="decimal" value={latInput} onChange={(event) => setLatInput(event.target.value)} /></label>
-              <label>Longitude<input type="number" min={-180} max={180} step="any" required inputMode="decimal" value={lonInput} onChange={(event) => setLonInput(event.target.value)} /></label>
-              <button className="kiez-button" type="submit">Go</button>
-            </form>
+          <div
+            className="compass-arrow absolute inset-0 flex items-center justify-center"
+            style={{ transform: `rotate(${arrowDeg}deg)` }}
+            aria-hidden="true"
+          >
+            <Navigation
+              className={`${lateNight ? "h-44 w-44" : "h-36 w-36"} fill-[#ff826d] text-[#21192f] drop-shadow`}
+              strokeWidth={1}
+            />
           </div>
-          {hasPosition && data.kind === "ready" && (
-            <p className="data-note">{data.spatis.length} shops · {data.source === "cache" ? "Saved on this device" : "OpenStreetMap"}</p>
+          <div className="absolute inset-0 flex items-center justify-center">
+            <span
+              className={`flex h-12 w-12 items-center justify-center rounded-full ${
+                lateNight
+                  ? "bg-[#f9ebd1] text-[#21192f]"
+                  : "bg-[#21192f] text-[#f9ebd1] dark:bg-[#f9ebd1] dark:text-[#21192f]"
+              }`}
+            >
+              <Store className="h-6 w-6" aria-hidden="true" />
+            </span>
+          </div>
+        </section>
+        <p className={`mt-2 text-center text-xs ${mutedClasses}`}>
+          Rings at 100, 300 and 500 m. Dots are other Spatis, the amber
+          dot is your target.
+        </p>
+        {calibrationHint && heading !== null && (
+          <p className="mt-2 rounded-2xl border border-[#ff826d] px-4 py-3 text-center text-sm">
+            The compass heading looks jumpy. Wave the phone in a figure
+            of eight, away from metal and magnets, to calibrate it.
+          </p>
+        )}
+
+        <section aria-live="polite" className="mt-4 text-center">
+          {target ? (
+            <>
+              <p className="text-lg font-semibold">
+                {relativeDeg !== null
+                  ? directionHint(relativeDeg)
+                  : `Head ${cardinalDirection(target.bearingDeg)}`}
+              </p>
+              <p className="text-3xl font-black tracking-tight">
+                {target.name}
+                {isFavourite && (
+                  <Star
+                    className="ml-2 inline h-6 w-6 fill-[#ff826d] text-[#21192f]"
+                    aria-label="Your Stammspati"
+                  />
+                )}
+              </p>
+              <p className={`mt-1 ${lateNight ? "text-[#d8c9a8]" : "text-[#4a3f5e] dark:text-[#d8c9a8]"}`}>
+                {formatDistance(target.distanceM)} away, about{" "}
+                {walkingMinutes(target.distanceM)} min walk
+                {target.street ? `, ${target.street}` : ""}
+              </p>
+              {mode === "spati" && (
+                <p className="mt-1 text-sm font-medium text-[#362951] dark:text-[#b1ffcf]">
+                  {confidenceLabel(target.openingHours, now)}
+                  {target.openingHours ? ` (${target.openingHours})` : ""}
+                  {" · "}
+                  {cardLabel(target.card)}
+                </p>
+              )}
+              {mode !== "spati" && target.openingHours && (
+                <p className="mt-1 text-sm font-medium text-[#362951] dark:text-[#b1ffcf]">
+                  {confidenceLabel(target.openingHours, now)} ({target.openingHours})
+                </p>
+              )}
+              {target.pinnedLabel && (
+                <p className={`mt-1 text-sm ${mutedClasses}`}>
+                  {target.pinnedLabel}{" "}
+                  <button
+                    type="button"
+                    className="font-semibold underline underline-offset-4"
+                    onClick={() => {
+                      setOverride(null);
+                      setMeet(null);
+                      setSelectedId(null);
+                    }}
+                  >
+                    Back to nearest
+                  </button>
+                </p>
+              )}
+              {personal.notes[target.id] && (
+                <p className={`mt-1 text-sm italic ${mutedClasses}`}>
+                  Your note: {personal.notes[target.id]}
+                </p>
+              )}
+            </>
+          ) : (
+            <p className={lateNight ? "text-[#d8c9a8]" : "text-[#4a3f5e] dark:text-[#d8c9a8]"}>
+              {location.kind === "idle" &&
+                "Tap Find my Spati and allow location. No account, nothing tracked."}
+              {location.kind === "asking" && "Asking for your location..."}
+              {location.kind === "denied" && location.message}
+              {position !== null &&
+                mode !== "spati" &&
+                places?.state === "loading" &&
+                "Loading from OpenStreetMap..."}
+              {position !== null &&
+                mode !== "spati" &&
+                places?.state === "error" &&
+                "Could not load that from OpenStreetMap. Check your connection and try again."}
+              {position !== null &&
+                mode !== "spati" &&
+                places?.state === "ready" &&
+                "None found nearby in OpenStreetMap."}
+              {position !== null &&
+                mode === "spati" &&
+                data.kind === "loading" &&
+                "Loading Spatis from OpenStreetMap..."}
+              {position !== null &&
+                mode === "spati" &&
+                data.kind === "error" &&
+                `Spati data failed to load: ${data.message}`}
+              {position !== null &&
+                mode === "spati" &&
+                data.kind === "ready" &&
+                "No Spati found nearby. Try turning off the filters, or refresh."}
+              {position !== null &&
+                mode === "spati" &&
+                data.kind === "none" &&
+                "Tap Refresh to load Spatis near you."}
+            </p>
+          )}
+          {heading === null && target && (
+            <p className={`mt-2 text-sm ${mutedClasses}`}>
+              Compass heading unavailable, so the arrow points north-up.
+              Hold the phone flat and turn until north on the dial matches
+              real north, then follow the arrow.
+            </p>
+          )}
+          {lateNight && (
+            <p className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-[#ff826d] px-3 py-1 text-sm font-medium text-[#b1ffcf]">
+              <Moon className="h-4 w-4" aria-hidden="true" />
+              Late-night mode: late and 24/7 places first
+            </p>
           )}
         </section>
 
-        {ranked.length > 1 && (
-          <section className="alternatives" aria-labelledby="alternatives-title">
-            <div className="alternatives-header"><h2 id="alternatives-title">Plan B, C, D…</h2><p>More shops nearby</p></div>
-            <ul>
+        <section className="mt-6 grid grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={startLocation}
+            className="flex min-h-12 items-center justify-center gap-2 rounded-full bg-[#21192f] px-4 py-3 font-semibold text-[#f9ebd1] dark:bg-[#f9ebd1]0 dark:text-[#171126]"
+          >
+            <LocateFixed className="h-5 w-5" aria-hidden="true" />
+            Find my Spati
+          </button>
+          <button
+            type="button"
+            onClick={() => position && void refreshData(position)}
+            disabled={!position || data.kind === "loading"}
+            className={`flex min-h-12 items-center justify-center gap-2 rounded-full border-2 px-4 py-3 font-semibold disabled:opacity-40 ${
+              lateNight ? "border-[#f9ebd1]" : "border-[#21192f] dark:border-[#f9ebd1]"
+            }`}
+          >
+            <RefreshCw className="h-5 w-5" aria-hidden="true" />
+            Refresh
+          </button>
+          {compassState === "needs-permission" && (
+            <button
+              type="button"
+              onClick={() => void enableCompass()}
+              className="col-span-2 flex min-h-12 items-center justify-center gap-2 rounded-full border-2 border-[#ff826d] px-4 py-3 font-semibold text-[#362951] dark:text-[#b1ffcf]"
+            >
+              <Compass className="h-5 w-5" aria-hidden="true" />
+              Enable compass
+            </button>
+          )}
+          <label
+            className={`flex min-h-12 cursor-pointer items-center justify-between gap-2 rounded-full border px-4 py-3 ${
+              lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"
+            }`}
+          >
+            <span className="font-medium">
+              Open now{" "}
+              <span className={`text-sm ${mutedClasses}`}>(likely counts)</span>
+            </span>
+            <input
+              type="checkbox"
+              checked={openNowOnly}
+              onChange={(event) => {
+                setOpenNowOnly(event.target.checked);
+                setSelectedId(null);
+              }}
+              className="h-6 w-6 shrink-0 accent-[#362951]"
+            />
+          </label>
+          <label
+            className={`flex min-h-12 cursor-pointer items-center justify-between gap-2 rounded-full border px-4 py-3 ${
+              lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"
+            }`}
+          >
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <CreditCard className="h-4 w-4" aria-hidden="true" />
+              Card payment
+            </span>
+            <input
+              type="checkbox"
+              checked={settings.cardOnly}
+              onChange={(event) => {
+                updatePersonal((prev) => ({
+                  ...prev,
+                  settings: { ...prev.settings, cardOnly: event.target.checked },
+                }));
+                setSelectedId(null);
+              }}
+              className="h-6 w-6 shrink-0 accent-[#362951]"
+            />
+          </label>
+        </section>
+
+        <p className={`mt-3 text-center text-sm ${mutedClasses}`}>
+          {location.kind === "live" &&
+            `Location live${location.accuracyM ? `, accurate to about ${Math.round(location.accuracyM)} m` : ""}.`}
+          {location.kind === "stale" &&
+            `Last known location from ${ageLabel(location.savedAt)}, updating. The arrow may move once a fresh fix lands.`}
+          {location.kind === "manual" && `Showing from ${location.label}.`}
+          {data.kind === "ready" &&
+            data.source === "pack" &&
+            ` Offline Berlin pack: ${data.spatis.length} Spatis from OpenStreetMap, ${data.packDate ?? "bundled"}. Refresh for live data.`}
+          {data.kind === "ready" &&
+            data.source !== "pack" &&
+            ` ${data.spatis.length} Spatis loaded (${data.source === "cache" ? "saved on device" : "fresh from OpenStreetMap"}).`}
+          {compassState === "on" && heading !== null &&
+            ` Heading ${Math.round(heading)} degrees.`}
+          {compassState === "unavailable" && " No compass on this device."}
+        </p>
+
+        {mode === "spati" && ranked.length > 1 && (
+          <section aria-label="Next nearest Spatis" className="mt-6">
+            <h2 className={`text-sm font-bold uppercase tracking-wide ${mutedClasses}`}>
+              Next nearest
+            </h2>
+            <ul className={`mt-2 divide-y rounded-2xl border ${cardClasses} ${lateNight ? "divide-[#362951]" : "divide-[#e5d9bd] dark:divide-[#362951]"}`}>
               {ranked.slice(0, 6).map((spati) => (
                 <li key={spati.id}>
-                  <button type="button" onClick={() => setSelectedId(spati.id)} aria-pressed={target?.id === spati.id}>
-                    <span><strong>{spati.name}</strong><small>{openLabel(spati.openingHours)}{spati.street ? ` · ${spati.street}` : ""}</small></span>
-                    <span className="alternative-distance">{formatDistance(spati.distanceM)}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedId(spati.id);
+                      setOverride(null);
+                    }}
+                    aria-pressed={target?.id === spati.id}
+                    className={`flex w-full items-center justify-between gap-3 px-4 py-3 text-left ${
+                      target?.id === spati.id
+                        ? lateNight
+                          ? "bg-[#362951] font-semibold"
+                          : "bg-[#e2d4f0] font-semibold dark:bg-[#362951]"
+                        : ""
+                    }`}
+                  >
+                    <span>
+                      <span className="block">
+                        {spati.name}
+                        {personal.favouriteId === spati.id && (
+                          <Star className="ml-1.5 inline h-4 w-4 fill-[#ff826d] text-[#21192f]" aria-label="Stammspati" />
+                        )}
+                      </span>
+                      <span className={`block text-sm ${mutedClasses}`}>
+                        {confidenceLabel(spati.openingHours, now)}
+                        {" · "}
+                        {cardLabel(spati.card)}
+                        {spati.street ? `, ${spati.street}` : ""}
+                      </span>
+                    </span>
+                    <span className="shrink-0 font-medium">
+                      {formatDistance(spati.distanceM)}
+                    </span>
                   </button>
                 </li>
               ))}
             </ul>
           </section>
         )}
-      </div>
-      <footer className="spaeti-footer">
-        <span>NO ACCOUNT. JUST A SPÄTI.</span>
-        <p>Shop data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>. Finding shops sends a search area to OpenStreetMap's Overpass service.</p>
-      </footer>
-    </main>
-  );
-}
 
-function RadarDial({ arrowDeg, hasTarget }: { arrowDeg: number; hasTarget: boolean }) {
-  return (
-    <svg className="radar-dial" viewBox="0 0 240 240" aria-hidden="true">
-      <circle cx="120" cy="120" r="115" className="dial-rim" />
-      <circle cx="120" cy="120" r="87" className="dial-guide" />
-      <circle cx="120" cy="120" r="65" className="dial-guide" />
-      {Array.from({ length: 36 }, (_, i) => (
-        <line key={i} x1="120" y1="7" x2="120" y2={i % 9 === 0 ? 16 : 12} className={i % 9 === 0 ? "dial-major" : "dial-minor"} transform={`rotate(${i * 10} 120 120)`} />
-      ))}
-      <g className="dial-labels" textAnchor="middle" dominantBaseline="central">
-        <text x="120" y="29">N</text><text x="212" y="120">E</text>
-        <text x="120" y="211">S</text><text x="28" y="120">W</text>
-      </g>
-      {hasTarget && (
-        <g className="compass-arrow" style={{ transform: `rotate(${arrowDeg}deg)` }}>
-          <path d="M120 43 145 91 128 84 128 112 112 112 112 84 95 91Z" className="dial-pointer" />
-        </g>
-      )}
-      <circle cx="120" cy="120" r="49" className="kiosk-disc" />
-      <g className="kiosk-drawing" strokeLinejoin="round" strokeWidth="2.6">
-        <path d="M90 111h60v40H90z" fill="#f9e8cb" />
-        <path d="M95 91h50v14H95z" fill="#ff826d" />
-        <path d="m95 105-9 14q4 7 12 2 7 5 14 0 8 5 16 0 7 5 14 0 8 5 12-2l-9-14z" fill="#b1ffcf" />
-        <path d="m106 105-3 14m15-14v14m13-14 3 14" fill="none" />
-        <path d="M98 129h21v12H98zm28 0h15v22h-15z" fill="#30244f" />
-        <path d="M105 129v12m7-12v12" stroke="#f9e8cb" strokeWidth="1.2" />
-        <path d="M80 145h6m-3-3v6m72-52h8m-4-4v8" stroke="#f9e8cb" strokeWidth="1.8" />
-      </g>
-      <text x="120" y="100.5" className="kiosk-sign" textAnchor="middle">SPÄTI</text>
-    </svg>
+        {mode !== "spati" && places && places.list.length > 1 && (
+          <section aria-label="Next nearest" className="mt-6">
+            <h2 className={`text-sm font-bold uppercase tracking-wide ${mutedClasses}`}>
+              Next nearest
+            </h2>
+            <ul className={`mt-2 divide-y rounded-2xl border ${cardClasses} ${lateNight ? "divide-[#362951]" : "divide-[#e5d9bd] dark:divide-[#362951]"}`}>
+              {places.list.slice(0, 6).map((place) => (
+                <li key={place.id}>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedId(place.id)}
+                    aria-pressed={target?.id === place.id}
+                    className={`flex w-full items-center justify-between gap-3 px-4 py-3 text-left ${
+                      target?.id === place.id ? "bg-[#e2d4f0] font-semibold dark:bg-[#362951]" : ""
+                    }`}
+                  >
+                    <span>{place.name}</span>
+                    <span className="shrink-0 font-medium">
+                      {formatDistance(place.distanceM)}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        <section className="mt-6">
+          <button
+            type="button"
+            onClick={() => setShowMore((value) => !value)}
+            aria-expanded={showMore}
+            className="flex min-h-11 items-center gap-2 font-semibold text-[#362951] underline underline-offset-4 dark:text-[#b1ffcf]"
+          >
+            More: favourite, notes, share, history, settings
+            <ChevronDown
+              className={`h-5 w-5 transition-transform ${showMore ? "rotate-180" : ""}`}
+              aria-hidden="true"
+            />
+          </button>
+
+          {showMore && (
+            <div className="mt-3 space-y-6">
+              {target && mode === "spati" && (
+                <div>
+                  <h2 className={`text-sm font-bold uppercase tracking-wide ${mutedClasses}`}>
+                    This Spati
+                  </h2>
+                  <div className="mt-2 grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      className={`flex min-h-11 items-center justify-center gap-2 rounded-full border px-3 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
+                      onClick={() => {
+                        updatePersonal((prev) => ({
+                          ...prev,
+                          favouriteId: isFavourite ? null : target.id,
+                        }));
+                        showToast(
+                          isFavourite
+                            ? "Stammspati removed."
+                            : `${target.name} is your Stammspati now.`,
+                        );
+                      }}
+                    >
+                      <Star className={`h-4 w-4 ${isFavourite ? "fill-[#ff826d] text-[#21192f]" : ""}`} aria-hidden="true" />
+                      {isFavourite ? "Unpin Stammspati" : "Pin as Stammspati"}
+                    </button>
+                    <button
+                      type="button"
+                      className={`flex min-h-11 items-center justify-center gap-2 rounded-full border px-3 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
+                      onClick={() => {
+                        const visit = {
+                          id: target.id,
+                          name: target.name,
+                          neighbourhood:
+                            target.suburb ?? nearestNeighbourhood(target),
+                          day: dayKey(new Date()),
+                        };
+                        updatePersonal((prev) => ({
+                          ...prev,
+                          visits: addVisit(prev.visits, visit),
+                        }));
+                        showToast(`Visit to ${target.name} saved on this device.`);
+                      }}
+                    >
+                      <Check className="h-4 w-4" aria-hidden="true" />
+                      Mark visited
+                    </button>
+                    <button
+                      type="button"
+                      className={`flex min-h-11 items-center justify-center gap-2 rounded-full border px-3 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
+                      onClick={() =>
+                        void shareText(
+                          `Spati: ${target.name}`,
+                          buildTargetUrl(window.location.href, target),
+                          "Link copied. It opens the compass on this Spati.",
+                        )
+                      }
+                    >
+                      <Share2 className="h-4 w-4" aria-hidden="true" />
+                      Share this Spati
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!position}
+                      className={`flex min-h-11 items-center justify-center gap-2 rounded-full border px-3 font-medium disabled:opacity-40 ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
+                      onClick={() => {
+                        if (!position) return;
+                        const url = buildMeetUrl(window.location.href, {
+                          sender: position,
+                          target,
+                          expiresAt: Date.now() + MEET_TTL_MS,
+                        });
+                        void shareText(
+                          "Meet at the Spati",
+                          url,
+                          "Meet link copied. It points at where you are now and expires in 2 hours. It does not update live.",
+                        );
+                      }}
+                    >
+                      <Users className="h-4 w-4" aria-hidden="true" />
+                      Meet at the Spati
+                    </button>
+                    <button
+                      type="button"
+                      className={`flex min-h-11 items-center justify-center gap-2 rounded-full border px-3 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
+                      onClick={() => void findPark()}
+                    >
+                      <TreePine className="h-4 w-4" aria-hidden="true" />
+                      {parkState === "loading" ? "Finding a park..." : "Park after the Spati"}
+                    </button>
+                    {personal.favouriteId && !isFavourite && (
+                      <button
+                        type="button"
+                        className={`flex min-h-11 items-center justify-center gap-2 rounded-full border px-3 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
+                        onClick={() => {
+                          const favourite =
+                            data.kind === "ready"
+                              ? data.spatis.find(
+                                  (spati) => spati.id === personal.favouriteId,
+                                )
+                              : undefined;
+                          if (favourite) {
+                            setOverride({
+                              ...favourite,
+                              pinnedLabel: "Your Stammspati.",
+                            });
+                            setSelectedId(null);
+                          } else {
+                            showToast(
+                              "Stammspati is not in the loaded data. Refresh near it, or it is in the Berlin pack.",
+                            );
+                          }
+                        }}
+                      >
+                        <Star className="h-4 w-4 fill-[#ff826d] text-[#21192f]" aria-hidden="true" />
+                        Point to Stammspati
+                      </button>
+                    )}
+                  </div>
+                  <p className={`mt-2 text-sm ${mutedClasses}`}>
+                    Meet links are a snapshot of where you are, valid for
+                    2 hours. Without accounts or a server they cannot
+                    update live, and that is deliberate.
+                  </p>
+
+                  {park && (
+                    <div className={`mt-3 rounded-2xl border px-4 py-3 ${cardClasses}`}>
+                      <p className="font-semibold">
+                        <TreePine className="mr-1.5 inline h-4 w-4" aria-hidden="true" />
+                        {park.name}
+                      </p>
+                      <p className={`text-sm ${mutedClasses}`}>
+                        {formatDistance(park.distanceM)} from {target.name},
+                        about {walkingMinutes(park.distanceM)} min walk.
+                      </p>
+                      <button
+                        type="button"
+                        className="mt-2 min-h-11 rounded-full bg-[#21192f] px-4 font-semibold text-[#f9ebd1] dark:bg-[#f9ebd1]0 dark:text-[#171126]"
+                        onClick={() =>
+                          setOverride({
+                            id: park.id,
+                            name: park.name,
+                            lat: park.lat,
+                            lon: park.lon,
+                            pinnedLabel: `Park after ${target.name}.`,
+                          })
+                        }
+                      >
+                        Point compass at the park
+                      </button>
+                    </div>
+                  )}
+                  {parkState === "none" && (
+                    <p className={`mt-2 text-sm ${mutedClasses}`}>
+                      No park or garden found within 1.2 km of this Spati
+                      in OpenStreetMap.
+                    </p>
+                  )}
+                  {parkState === "error" && (
+                    <p className={`mt-2 text-sm ${mutedClasses}`}>
+                      Park lookup failed. Check your connection and try again.
+                    </p>
+                  )}
+
+                  <label className="mt-4 block">
+                    <span className="font-medium">
+                      Your note for {target.name}{" "}
+                      <span className={`text-sm ${mutedClasses}`}>
+                        (prices, stock, only on this device)
+                      </span>
+                    </span>
+                    <textarea
+                      value={personal.notes[target.id] ?? ""}
+                      onChange={(event) =>
+                        updatePersonal((prev) => ({
+                          ...prev,
+                          notes: { ...prev.notes, [target.id]: event.target.value },
+                        }))
+                      }
+                      placeholder="e.g. Sterni 1.20, Club Mate usually in stock"
+                      rows={2}
+                      className={`mt-1 w-full rounded-xl border px-3 py-2 ${lateNight ? "border-[#715e8b] bg-[#21192f]" : "border-[#d8c9a8] bg-white dark:border-[#715e8b] dark:bg-[#21192f]"}`}
+                    />
+                  </label>
+
+                  <div className="mt-4">
+                    <label className="block">
+                      <span className="font-medium">Not a Spati?</span>
+                      <input
+                        value={reportNote}
+                        onChange={(event) => setReportNote(event.target.value)}
+                        placeholder="Optional note, e.g. closed for good"
+                        className={`mt-1 w-full rounded-xl border px-3 py-2 ${lateNight ? "border-[#715e8b] bg-[#21192f]" : "border-[#d8c9a8] bg-white dark:border-[#715e8b] dark:bg-[#21192f]"}`}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="mt-2 flex min-h-11 items-center gap-2 rounded-full border border-red-700 px-4 font-medium text-red-800 dark:text-red-300"
+                      onClick={() => {
+                        const report = {
+                          id: target.id,
+                          name: target.name,
+                          lat: target.lat,
+                          lon: target.lon,
+                          note: reportNote,
+                          at: Date.now(),
+                        };
+                        updatePersonal((prev) => ({
+                          ...prev,
+                          hidden: [
+                            ...prev.hidden.filter((r) => r.id !== report.id),
+                            report,
+                          ],
+                        }));
+                        setReportNote("");
+                        setSelectedId(null);
+                        setOverride(null);
+                        showToast(`${target.name} hidden on this device.`, () =>
+                          updatePersonal((prev) => ({
+                            ...prev,
+                            hidden: prev.hidden.filter((r) => r.id !== report.id),
+                          })),
+                        );
+                      }}
+                    >
+                      <Flag className="h-4 w-4" aria-hidden="true" />
+                      Hide it and save a correction note
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <h2 className={`text-sm font-bold uppercase tracking-wide ${mutedClasses}`}>
+                  Your Spati history (this device only)
+                </h2>
+                {personal.visits.length === 0 ? (
+                  <p className={`mt-2 text-sm ${mutedClasses}`}>
+                    No visits yet. Walk within 30 m of your target Spati,
+                    or tap Mark visited, and it counts here.
+                  </p>
+                ) : (
+                  <div className="mt-2 text-sm">
+                    <p>
+                      {uniqueVisited} Spati{uniqueVisited === 1 ? "" : "s"} visited,{" "}
+                      {personal.visits.length} visit
+                      {personal.visits.length === 1 ? "" : "s"} total
+                      {streak > 0 && `, ${streak} day streak`}.
+                    </p>
+                    {hoods.length > 0 && (
+                      <p className={`mt-1 ${mutedClasses}`}>
+                        Neighbourhoods covered ({hoods.length}): {hoods.join(", ")}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <h2 className={`text-sm font-bold uppercase tracking-wide ${mutedClasses}`}>
+                  Settings
+                </h2>
+                <div className="mt-2 space-y-2">
+                  <label className={`flex min-h-12 cursor-pointer items-center justify-between gap-2 rounded-2xl border px-4 py-3 ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}>
+                    <span className="inline-flex items-center gap-2 font-medium">
+                      <Moon className="h-4 w-4" aria-hidden="true" />
+                      Late-night mode
+                    </span>
+                    <select
+                      value={settings.lateNight}
+                      onChange={(event) =>
+                        updatePersonal((prev) => ({
+                          ...prev,
+                          settings: {
+                            ...prev.settings,
+                            lateNight: event.target.value as typeof settings.lateNight,
+                          },
+                        }))
+                      }
+                      className={`min-h-11 rounded-xl border px-2 ${lateNight ? "border-[#715e8b] bg-[#21192f]" : "border-[#d8c9a8] bg-white dark:border-[#715e8b] dark:bg-[#21192f]"}`}
+                    >
+                      <option value="auto">Auto after 22:00</option>
+                      <option value="on">Always on</option>
+                      <option value="off">Off</option>
+                    </select>
+                  </label>
+                  <label className={`flex min-h-12 cursor-pointer items-center justify-between gap-2 rounded-2xl border px-4 py-3 ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}>
+                    <span className="font-medium">
+                      <Vibrate className="mr-2 inline h-4 w-4" aria-hidden="true" />
+                      Vibration cues
+                      <span className={`block text-sm font-normal ${mutedClasses}`}>
+                        {vibrateSupported
+                          ? "Buzz when you face the target, and within 50 m."
+                          : "Not supported in this browser."}
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={settings.vibrate}
+                      disabled={!vibrateSupported}
+                      onChange={(event) =>
+                        updatePersonal((prev) => ({
+                          ...prev,
+                          settings: { ...prev.settings, vibrate: event.target.checked },
+                        }))
+                      }
+                      className="h-6 w-6 shrink-0 accent-[#362951]"
+                    />
+                  </label>
+                  <label className={`flex min-h-12 cursor-pointer items-center justify-between gap-2 rounded-2xl border px-4 py-3 ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}>
+                    <span className="font-medium">
+                      <Volume2 className="mr-2 inline h-4 w-4" aria-hidden="true" />
+                      Sound ticks for pocket use
+                      <span className={`block text-sm font-normal ${mutedClasses}`}>
+                        Faster ticks as you turn towards the target. Off by default.
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={settings.sound}
+                      onChange={(event) => {
+                        if (event.target.checked && !audioRef.current) {
+                          const Ctor =
+                            window.AudioContext ??
+                            (window as unknown as { webkitAudioContext?: typeof AudioContext })
+                              .webkitAudioContext;
+                          if (Ctor) audioRef.current = new Ctor();
+                        }
+                        void audioRef.current?.resume();
+                        updatePersonal((prev) => ({
+                          ...prev,
+                          settings: { ...prev.settings, sound: event.target.checked },
+                        }));
+                      }}
+                      className="h-6 w-6 shrink-0 accent-[#362951]"
+                    />
+                  </label>
+                </div>
+
+                {!standalone && (
+                  <div className={`mt-3 rounded-2xl border px-4 py-3 ${cardClasses}`}>
+                    <p className="font-medium">Install Spaeti Way</p>
+                    <p className={`text-sm ${mutedClasses}`}>
+                      Installed, it opens straight to the arrow and works
+                      offline with the Berlin pack.
+                    </p>
+                    {installPrompt ? (
+                      <button
+                        type="button"
+                        className="mt-2 flex min-h-11 items-center gap-2 rounded-full bg-[#21192f] px-4 font-semibold text-[#f9ebd1] dark:bg-[#f9ebd1]0 dark:text-[#171126]"
+                        onClick={() => void installPrompt.prompt()}
+                      >
+                        <Download className="h-4 w-4" aria-hidden="true" />
+                        Install app
+                      </button>
+                    ) : (
+                      <p className={`mt-1 text-sm ${mutedClasses}`}>
+                        On Android Chrome: menu, then Install app. On
+                        iPhone Safari: Share, then Add to Home Screen.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {personal.hidden.length > 0 && (
+                  <div className="mt-3">
+                    <p className="font-medium">
+                      Correction notes ({personal.hidden.length})
+                    </p>
+                    <p className={`text-sm ${mutedClasses}`}>
+                      Hidden on this device. Export them to fix
+                      OpenStreetMap for everyone.
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        className={`min-h-11 rounded-full border px-4 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
+                        onClick={() => {
+                          void navigator.clipboard
+                            .writeText(exportReports(personal.hidden))
+                            .then(() => showToast("Correction notes copied."))
+                            .catch(() => showToast(exportReports(personal.hidden)));
+                        }}
+                      >
+                        Copy correction notes
+                      </button>
+                      <button
+                        type="button"
+                        className={`min-h-11 rounded-full border px-4 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
+                        onClick={() => {
+                          const blob = new Blob([exportReports(personal.hidden)], {
+                            type: "text/plain",
+                          });
+                          const link = document.createElement("a");
+                          link.href = URL.createObjectURL(blob);
+                          link.download = "spaeti-way-corrections.txt";
+                          link.click();
+                          URL.revokeObjectURL(link.href);
+                        }}
+                      >
+                        Download as text file
+                      </button>
+                      <button
+                        type="button"
+                        className={`min-h-11 rounded-full border px-4 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
+                        onClick={() =>
+                          updatePersonal((prev) => ({ ...prev, hidden: [] }))
+                        }
+                      >
+                        Unhide all
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setShowManual((value) => !value)}
+                  aria-expanded={showManual}
+                  className="flex min-h-11 items-center gap-2 font-semibold text-[#362951] underline underline-offset-4 dark:text-[#b1ffcf]"
+                >
+                  <MapPin className="h-5 w-5" aria-hidden="true" />
+                  No location? Pick a place instead
+                </button>
+                {showManual && (
+                  <div className="mt-3">
+                    <div className="flex flex-wrap gap-2">
+                      {NEIGHBOURHOODS.map((place) => (
+                        <button
+                          key={place.name}
+                          type="button"
+                          onClick={() => pickManual(place.at, place.name)}
+                          className={`min-h-11 rounded-full border px-4 py-2 font-medium ${lateNight ? "border-[#715e8b] bg-[#21192f]" : "border-[#d8c9a8] bg-white/70 dark:border-[#715e8b] dark:bg-[#21192f]"}`}
+                        >
+                          {place.name}
+                        </button>
+                      ))}
+                    </div>
+                    <form
+                      className="mt-4 grid grid-cols-[1fr_1fr_auto] gap-2"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        const lat = Number(latInput);
+                        const lon = Number(lonInput);
+                        if (
+                          Number.isFinite(lat) &&
+                          Number.isFinite(lon) &&
+                          Math.abs(lat) <= 90 &&
+                          Math.abs(lon) <= 180
+                        ) {
+                          pickManual({ lat, lon }, "entered coordinates");
+                        }
+                      }}
+                    >
+                      <label className="sr-only" htmlFor="lat">
+                        Latitude
+                      </label>
+                      <input
+                        id="lat"
+                        inputMode="decimal"
+                        placeholder="Latitude"
+                        value={latInput}
+                        onChange={(event) => setLatInput(event.target.value)}
+                        className={`min-h-11 rounded-xl border px-3 ${lateNight ? "border-[#715e8b] bg-[#21192f]" : "border-[#d8c9a8] bg-white dark:border-[#715e8b] dark:bg-[#21192f]"}`}
+                      />
+                      <label className="sr-only" htmlFor="lon">
+                        Longitude
+                      </label>
+                      <input
+                        id="lon"
+                        inputMode="decimal"
+                        placeholder="Longitude"
+                        value={lonInput}
+                        onChange={(event) => setLonInput(event.target.value)}
+                        className={`min-h-11 rounded-xl border px-3 ${lateNight ? "border-[#715e8b] bg-[#21192f]" : "border-[#d8c9a8] bg-white dark:border-[#715e8b] dark:bg-[#21192f]"}`}
+                      />
+                      <button
+                        type="submit"
+                        className="min-h-11 rounded-xl bg-[#21192f] px-4 font-semibold text-[#f9ebd1] dark:bg-[#f9ebd1]0 dark:text-[#171126]"
+                      >
+                        Go
+                      </button>
+                    </form>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {toast && (
+          <div
+            role="status"
+            className="fixed inset-x-4 bottom-4 z-10 mx-auto flex max-w-md items-center justify-between gap-3 rounded-2xl bg-[#21192f] px-4 py-3 text-[#f9ebd1] shadow-lg dark:bg-[#f9ebd1]0 dark:text-[#171126]"
+          >
+            <span className="text-sm font-medium">{toast.message}</span>
+            <span className="flex shrink-0 gap-1">
+              {toast.undo && (
+                <button
+                  type="button"
+                  className="flex min-h-11 items-center gap-1 rounded-full px-3 font-semibold underline underline-offset-4"
+                  onClick={() => {
+                    toast.undo?.();
+                    setToast(null);
+                  }}
+                >
+                  <Undo2 className="h-4 w-4" aria-hidden="true" />
+                  Undo
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label="Dismiss"
+                className="flex min-h-11 min-w-11 items-center justify-center rounded-full"
+                onClick={() => setToast(null)}
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </span>
+          </div>
+        )}
+
+        <footer className={`mt-auto pt-8 text-center text-xs ${mutedClasses}`}>
+          Spati, park, toilet and cash machine data from OpenStreetMap
+          contributors (ODbL). Weather from Open-Meteo. Your location,
+          notes and history stay on your device; only the search area
+          is sent to OpenStreetMap, and a rounded position for weather.
+        </footer>
+      </div>
+    </main>
   );
 }
