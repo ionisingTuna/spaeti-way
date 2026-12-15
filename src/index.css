@@ -206,3 +206,79 @@ button:disabled { cursor: default; }
 /* v0.2.0: the compass arrow is a full-dial overlay, so it rotates
    around the dial centre rather than the poster dial origin. */
 .compass-arrow { transform-origin: center; }
+
+/* v0.3.0: the 20 principles of UX and animation.
+   Timing numbers live in src/lib/motion.ts; this layer is the
+   secondary motion, feedback and reduced-motion safety net. */
+
+/* Principle 14, bigger hit areas: nothing tappable under 48 px. */
+button { min-height: 48px; }
+input:not([type="checkbox"]):not([type="radio"]), select, textarea { min-height: 48px; }
+
+/* Principles 8 and 9, secondary action and snappy timing: press
+   feedback is immediate, state colour changes settle in 180 ms. */
+button { transition: transform 100ms ease-out, background-color 180ms ease, border-color 180ms ease, opacity 180ms ease; }
+button:active:not(:disabled) { transform: scale(0.98); }
+.chip-motion, .row-motion { transition: transform 100ms ease-out, background-color 180ms ease, color 180ms ease; }
+.centre-badge { transition: transform 200ms ease-out, background-color 200ms ease; }
+
+/* Principle 11, solid drawing: the dial sits in shallow 3D space,
+   the arrow floats above it. The tween in App.tsx drives the arrow,
+   so no CSS transition fights it. */
+.dial-stage { perspective: 900px; }
+.dial-3d { border-radius: 50%; transition: box-shadow 200ms ease; transform-style: preserve-3d; }
+.compass-arrow { transition: none; will-change: transform; }
+.dial-dot { transition: left 220ms ease, top 220ms ease, opacity 180ms ease; }
+.target-dot { box-shadow: 0 2px 8px rgba(33, 25, 47, 0.35); }
+
+/* Principle 10, exaggerated feedback: one pulse ring on lock, a
+   bigger one on arrival. Rendered once per pose change. */
+@keyframes pose-pulse {
+  from { transform: scale(0.82); opacity: 0.9; }
+  to { transform: scale(1.06); opacity: 0; }
+}
+.pose-pulse { animation: pose-pulse 450ms ease-out forwards; pointer-events: none; }
+.pose-pulse-big { animation-duration: 650ms; }
+
+/* Principle 17, Doherty: skeletons hold the shape while data loads,
+   so feedback is instant and nothing jumps when answers land. */
+@keyframes skeleton-shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+.skeleton-line {
+  background: linear-gradient(90deg, rgba(113, 94, 139, 0.25) 25%, rgba(113, 94, 139, 0.45) 50%, rgba(113, 94, 139, 0.25) 75%);
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1200ms linear infinite;
+}
+
+/* Secondary motion for panel and toast; durations shrink with use
+   via inline style from the motion plan. */
+@keyframes panel-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.panel-in { animation: panel-in 240ms ease-out; }
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.toast-in { animation: toast-in 220ms ease-out; }
+@keyframes spin-slow { to { transform: rotate(360deg); } }
+.spin-slow { animation: spin-slow 900ms linear infinite; }
+
+/* Reduced motion, fully: device setting or the in-app toggle.
+   No non-essential animation, state changes are instant. The JS
+   tween also checks and settles immediately. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+.reduce-motion *, .reduce-motion *::before, .reduce-motion *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
