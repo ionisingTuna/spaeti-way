@@ -3,7 +3,7 @@
 A compass that points to the nearest Spati in Berlin. One job, done
 plainly: open it, allow location, follow the arrow.
 
-Version v0.2.0, shown at the top of the app.
+Version v0.3.0, shown at the top of the app.
 
 ## What it does
 
@@ -43,6 +43,50 @@ Version v0.2.0, shown at the top of the app.
   a prompt offers the new version instead of swapping mid-session.
 - Manual fallback: pick a neighbourhood or enter coordinates.
 - Light and dark follow your device. No account, no tracking.
+
+## UX and animation principles (v0.3.0)
+
+All 20 principles, applied pragmatically to a compass:
+
+1. Squash and stretch: the arrow stretches mid-swing and squashes
+   as it lands on a new target.
+2. Anticipation: a short counter-rotation wind-up before the swing.
+3. Staging: arrow and distance dominate; weather and status recede
+   once locked on.
+4. Pose to pose: three labelled poses, Searching, Locked on, and
+   You are basically there.
+5. Follow through: the arrow overshoots slightly, then settles.
+6. Slow in and slow out: eased swings, gentle at both ends.
+7. Moving in arcs: the arrow lifts sideways along an arc mid-swing.
+8. Secondary action: dial dots glide, chips and rows settle, the
+   panel and toast slide in.
+9. Snappy timing: no frequent action animates longer than 300 ms.
+10. Exaggerated feedback: a pulse ring on lock, a bigger one plus
+    the existing vibration on arrival.
+11. Solid drawing in 3D: shallow dial tilt, floating arrow, and a
+    shadow that shifts with heading.
+12. Overall appeal: one poster palette throughout, consistent
+    radius, shadows and press feedback.
+13. Fitts law: Find my Spati is the biggest target, in a bottom bar
+    under your thumb; Refresh sits beside it.
+14. Bigger hit areas: every tappable control is at least 48 px.
+15. Hick law: three modes, two filters, everything else behind More.
+16. Miller law: lists show five, settings and neighbourhoods are
+    grouped in small chunks.
+17. Doherty threshold: instant press feedback, optimistic mode and
+    filter changes, skeleton rows while data and weather load.
+18. Postel law: pasted coordinates in almost any format (comma
+    decimals, brackets, hemisphere letters, labels), umlaut-free
+    neighbourhood search, tolerant share links, and graceful
+    permission denials with a manual fallback.
+19. Jakob law: familiar bottom action bar, standard toggles and
+    selects, the system share sheet, Back and Escape close panels.
+20. Frequency of use: actions you use often animate less, then not
+    at all. Counts stay on your device.
+
+Reduced motion is respected fully: the device setting or the
+in-app Reduce motion toggle (More, Settings, Motion) turns off
+non-essential animation and makes state changes instant.
 
 ## Data sources
 
@@ -85,7 +129,9 @@ npm run check
 ```
 
 `npm run check` runs typecheck, lint, tests and build. Tests cover
-bearing and distance math, open-now confidence and sorting,
+motion timing, frequency and reduced-motion logic, tolerant
+coordinate and share-link parsing, bearing and distance math,
+open-now confidence and sorting,
 late-night rules, card payment parsing, share and meet link
 encode/decode and expiry, history streaks, pocket cue logic,
 compass jitter, ring math, weather parsing and the offline pack.

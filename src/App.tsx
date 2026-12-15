@@ -60,7 +60,7 @@ import {
   buildMeetUrl,
   buildTargetUrl,
   decodeMeetParam,
-  decodeTargetParam,
+  readShareParams,
   MEET_TTL_MS,
   type MeetState,
 } from "./lib/share";
@@ -87,6 +87,28 @@ import {
   type WeatherStrip,
 } from "./lib/weather";
 import { APP_VERSION } from "./lib/version";
+import {
+  anticipationDeg,
+  arcLift,
+  bumpUsage,
+  chunk,
+  derivePose,
+  easeFollowThrough,
+  easeSlowInOut,
+  loadUsage,
+  planMotion,
+  resolveReducedMotion,
+  saveUsage,
+  squashAt,
+  type MotionAction,
+  type Pose,
+  type UsageCounts,
+} from "./lib/motion";
+import {
+  matchesSearch,
+  parseCoordinatePair,
+  parseLooseNumber,
+} from "./lib/input";
 
 const NEIGHBOURHOODS: Array<{ name: string; at: LatLon }> = [
   { name: "Mitte", at: { lat: 52.5208, lon: 13.4095 } },
@@ -215,6 +237,27 @@ export default function App() {
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [updateWorker, setUpdateWorker] = useState<ServiceWorker | null>(null);
   const [now, setNow] = useState(() => new Date());
+  const [usage, setUsage] = useState<UsageCounts>(() => loadUsage());
+  const [systemReducedMotion, setSystemReducedMotion] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  );
+  const [refreshing, setRefreshing] = useState(false);
+  const [weatherTried, setWeatherTried] = useState(false);
+  const [compassNote, setCompassNote] = useState<string | null>(null);
+  const [pasteInput, setPasteInput] = useState("");
+  const [manualError, setManualError] = useState<string | null>(null);
+  const [hoodQuery, setHoodQuery] = useState("");
+  const [lockPulse, setLockPulse] = useState(0);
+  const [arrivalPulse, setArrivalPulse] = useState(0);
+  const [arrowFrame, setArrowFrame] = useState({
+    deg: 0,
+    scaleX: 1,
+    scaleY: 1,
+    arcX: 0,
+    arcY: 0,
+  });
 
   const headingRef = useRef<number | null>(null);
   const headingSamplesRef = useRef<number[]>([]);
@@ -225,9 +268,39 @@ export default function App() {
   const packTriedRef = useRef(false);
   const weatherKeyRef = useRef<string>("");
   const toastTimerRef = useRef<number | null>(null);
+  const usageRef = useRef(usage);
+  const arrowDegRef = useRef(0);
+  const arrowAnimRef = useRef<number | null>(null);
+  const prevTargetIdRef = useRef<string | null>(null);
+  const prevPoseRef = useRef<Pose>("searching");
+  const morePushedRef = useRef(false);
+  const suppressPopRef = useRef(false);
 
   const settings = personal.settings;
   const lateNight = lateNightActive(settings.lateNight, now);
+  // Reduced motion: device setting or the in-app toggle, either wins.
+  const reducedMotion = resolveReducedMotion(
+    systemReducedMotion,
+    settings.reduceMotion,
+  );
+
+  useEffect(() => {
+    const query = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onChange = (event: MediaQueryListEvent) =>
+      setSystemReducedMotion(event.matches);
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }, []);
+
+  // Principle 20: count uses on device, so repeated actions calm down.
+  const recordUse = useCallback((action: MotionAction) => {
+    // Synchronous, so the animation plan for this very action and
+    // the next one already see the new count.
+    const next = bumpUsage(usageRef.current, action);
+    usageRef.current = next;
+    saveUsage(next);
+    setUsage(next);
+  }, []);
 
   const updatePersonal = useCallback(
     (change: (prev: PersonalState) => PersonalState) => {
@@ -290,9 +363,20 @@ export default function App() {
       ? normalizeHeading(target.bearingDeg - heading)
       : target.bearingDeg
     : 0;
+  // Principle 4, pose to pose: searching, locked, arrived.
+  const pose = derivePose({
+    hasTarget: target !== null,
+    distanceM: target?.distanceM ?? null,
+  });
+  const panelPlan = planMotion({
+    action: "panel",
+    useCount: usage.panel ?? 0,
+    reducedMotion,
+  });
 
   const refreshData = useCallback(
     async (centre: LatLon) => {
+      setRefreshing(true);
       setData((prev) => (prev.kind === "ready" ? prev : { kind: "loading" }));
       try {
         let spatis = await fetchSpatis(centre, 2000);
@@ -315,6 +399,8 @@ export default function App() {
                     : "Could not load Spati data.",
               },
         );
+      } finally {
+        setRefreshing(false);
       }
     },
     [],
@@ -422,6 +508,9 @@ export default function App() {
       | undefined;
     if (!ctor) {
       setCompassState("unavailable");
+      setCompassNote(
+        "No compass on this device. The arrow points north-up instead, and the direction hint still works.",
+      );
       return;
     }
     if (typeof ctor.requestPermission === "function") {
@@ -429,20 +518,28 @@ export default function App() {
         const answer = await ctor.requestPermission();
         if (answer !== "granted") {
           setCompassState("unavailable");
+          setCompassNote(
+            "Compass permission was declined, no problem. The arrow points north-up; allow motion access in your browser settings if you change your mind.",
+          );
           return;
         }
       } catch {
         setCompassState("unavailable");
+        setCompassNote(
+          "The compass could not start. The arrow points north-up and the direction hint still works.",
+        );
         return;
       }
     }
+    setCompassNote(null);
     setCompassState("on");
   }, []);
 
   // Share and meet links, last known location, install and update hooks.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const meetParam = params.get("meet");
+    const shareParams = readShareParams(params);
+    const meetParam = shareParams.meet;
     if (meetParam) {
       const decoded = decodeMeetParam(meetParam);
       if (decoded.kind === "ok") {
@@ -461,7 +558,7 @@ export default function App() {
         setMeetExpired(true);
       }
     } else {
-      const shared = decodeTargetParam(params.get("t"));
+      const shared = shareParams.target;
       if (shared) {
         setOverride({
           id: shared.id ?? "shared/target",
@@ -558,6 +655,7 @@ export default function App() {
     if (weatherKeyRef.current === key) return;
     weatherKeyRef.current = key;
     void fetchWeather(position).then((strip) => {
+      setWeatherTried(true);
       if (strip) {
         setWeather(strip);
         setWeatherSaved(false);
@@ -609,6 +707,141 @@ export default function App() {
     if (near.cue) navigator.vibrate([90, 60, 90]);
     else if (facing.cue) navigator.vibrate(60);
   }, [relativeDeg, target?.id, target?.distanceM, settings.vibrate]);
+
+  // Principles 1, 2, 5, 6, 7, 9 and 20 on the arrow itself.
+  // Target switch: anticipation wind-up, then an arcing swing with
+  // slow in and out, follow-through overshoot and squash on landing.
+  // Heading drift on the same target: a short, snappy settle.
+  // Reduced motion or heavy use: instant, no animation at all.
+  useEffect(() => {
+    const targetId = target?.id ?? null;
+    const targetChanged = prevTargetIdRef.current !== targetId;
+    prevTargetIdRef.current = targetId;
+    const from = arrowDegRef.current;
+    const turn = signedTurn(from, arrowDeg);
+    const to = from + turn;
+    const settle = () => {
+      arrowDegRef.current = to;
+      setArrowFrame({ deg: to, scaleX: 1, scaleY: 1, arcX: 0, arcY: 0 });
+    };
+    if (arrowAnimRef.current !== null) {
+      cancelAnimationFrame(arrowAnimRef.current);
+      arrowAnimRef.current = null;
+    }
+    if (reducedMotion || Math.abs(turn) < 0.05) {
+      settle();
+      return;
+    }
+    const plan = targetChanged
+      ? planMotion({
+          action: "target-switch",
+          useCount: usageRef.current["target-switch"] ?? 0,
+          reducedMotion,
+          turnDeg: turn,
+        })
+      : null;
+    if (plan && !plan.animate) {
+      settle();
+      return;
+    }
+    const durationMs = plan ? plan.durationMs : 120;
+    const anticipationMs = plan?.anticipationMs ?? 0;
+    const windDeg = plan ? anticipationDeg(turn, plan) : 0;
+    const overshoot = plan?.overshootDeg ?? 0;
+    const strength = 0.6 + Math.min(1.4, overshoot / 6);
+    const startedAt = performance.now();
+    const frame = (nowMs: number) => {
+      const elapsed = nowMs - startedAt;
+      if (elapsed < anticipationMs) {
+        // Wind-up: counter-rotate and crouch before the swing.
+        const t = easeSlowInOut(elapsed / anticipationMs);
+        const deg = from + windDeg * t;
+        arrowDegRef.current = deg;
+        setArrowFrame({
+          deg,
+          scaleX: 1 + 0.03 * t,
+          scaleY: 1 - 0.04 * t,
+          arcX: 0,
+          arcY: 2 * t,
+        });
+        arrowAnimRef.current = requestAnimationFrame(frame);
+        return;
+      }
+      const swingMs = Math.max(1, durationMs - anticipationMs);
+      const t = Math.min(1, (elapsed - anticipationMs) / swingMs);
+      const startDeg = from + windDeg;
+      const eased = plan
+        ? easeFollowThrough(t, strength)
+        : easeSlowInOut(t);
+      const deg = startDeg + (to - startDeg) * eased;
+      const squash = plan
+        ? squashAt(t, plan.squash)
+        : { scaleX: 1, scaleY: 1 };
+      const lift = plan ? arcLift(t, plan.arcPx) : 0;
+      arrowDegRef.current = deg;
+      setArrowFrame({
+        deg,
+        scaleX: squash.scaleX,
+        scaleY: squash.scaleY,
+        arcX: Math.sign(turn) * lift,
+        arcY: -lift * 0.4,
+      });
+      if (t < 1) {
+        arrowAnimRef.current = requestAnimationFrame(frame);
+      } else {
+        arrowAnimRef.current = null;
+        settle();
+      }
+    };
+    arrowAnimRef.current = requestAnimationFrame(frame);
+    return () => {
+      if (arrowAnimRef.current !== null) {
+        cancelAnimationFrame(arrowAnimRef.current);
+        arrowAnimRef.current = null;
+      }
+    };
+  }, [arrowDeg, target?.id, reducedMotion]);
+
+  // Principle 10, exaggerated feedback: a pulse ring on lock and a
+  // bigger one on arrival. Pose changes only, never on repeat.
+  useEffect(() => {
+    const previous = prevPoseRef.current;
+    prevPoseRef.current = pose;
+    if (reducedMotion || previous === pose) return;
+    if (pose === "locked" && previous === "searching") {
+      setLockPulse((value) => value + 1);
+    }
+    if (pose === "arrived") {
+      setArrivalPulse((value) => value + 1);
+    }
+  }, [pose, reducedMotion]);
+
+  // Principle 19, Jakob: the browser Back button and Escape close
+  // the More panel, like every other app.
+  useEffect(() => {
+    const onPop = () => {
+      if (suppressPopRef.current) {
+        suppressPopRef.current = false;
+        return;
+      }
+      if (morePushedRef.current) {
+        morePushedRef.current = false;
+        setShowMore(false);
+        setShowManual(false);
+      }
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setToast(null);
+      if (showMore) closeMoreRef.current();
+    };
+    window.addEventListener("popstate", onPop);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [showMore]);
 
   // Sound ticks for pocket use. Off by default; rate follows alignment.
   useEffect(() => {
@@ -691,6 +924,27 @@ export default function App() {
     }
   }, [target]);
 
+  const openMore = useCallback(() => {
+    setShowMore(true);
+    recordUse("panel");
+    if (!morePushedRef.current) {
+      window.history.pushState({ spaetiMore: true }, "");
+      morePushedRef.current = true;
+    }
+  }, [recordUse]);
+
+  const closeMore = useCallback(() => {
+    setShowMore(false);
+    setShowManual(false);
+    if (morePushedRef.current) {
+      morePushedRef.current = false;
+      suppressPopRef.current = true;
+      window.history.back();
+    }
+  }, []);
+  const closeMoreRef = useRef(closeMore);
+  closeMoreRef.current = closeMore;
+
   const isFavourite = target !== null && personal.favouriteId === target.id;
   const streak = visitStreak(personal.visits, now);
   const hoods = neighbourhoodsCovered(personal.visits);
@@ -733,8 +987,8 @@ export default function App() {
     : "border-[#e5d9bd] bg-white/70 dark:border-[#362951] dark:bg-[#21192f]";
 
   return (
-    <main className={shellClasses}>
-      <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-5 pb-8 pt-4">
+    <main className={`${shellClasses}${reducedMotion ? " reduce-motion" : ""}`}>
+      <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-5 pb-32 pt-4">
         <header className="flex items-baseline justify-between">
           <h1 className="text-2xl font-black tracking-tight">
             Spaeti Way
@@ -745,8 +999,19 @@ export default function App() {
           The compass points to your nearest Spati.
         </p>
 
+        {!weather && position !== null && !weatherTried && (
+          <p className="mt-2" aria-label="Weather loading">
+            <span className="skeleton-line block h-4 w-44 rounded" aria-hidden="true" />
+            <span className="sr-only">Weather loading</span>
+          </p>
+        )}
         {weather && (
-          <p className={`mt-2 flex flex-wrap items-center gap-x-2 text-sm ${mutedClasses}`} aria-label="Weather">
+          <p
+            className={`mt-2 flex flex-wrap items-center gap-x-2 text-sm ${mutedClasses} ${
+              pose === "searching" ? "" : "opacity-70"
+            }`}
+            aria-label="Weather"
+          >
             <span>
               {weather.tempC}°C, {weatherWords(weather.code).toLowerCase()}
             </span>
@@ -768,7 +1033,7 @@ export default function App() {
             <span className="text-sm font-medium">A new version is ready.</span>
             <button
               type="button"
-              className="min-h-11 rounded-full bg-[#f9ebd1]0 px-4 font-semibold text-[#171126]"
+              className="min-h-12 rounded-full bg-[#edfd57] px-4 font-semibold text-[#171126]"
               onClick={() => {
                 updateWorker.postMessage("SKIP_WAITING");
                 window.setTimeout(() => window.location.reload(), 300);
@@ -811,12 +1076,13 @@ export default function App() {
               type="button"
               aria-pressed={mode === value}
               onClick={() => {
+                recordUse("mode-switch");
                 setMode(value);
                 setSelectedId(null);
               }}
-              className={`flex min-h-11 items-center justify-center gap-1.5 rounded-full border px-2 text-sm font-semibold ${
+              className={`chip-motion flex min-h-12 items-center justify-center gap-1.5 rounded-full border px-2 text-sm font-semibold ${
                 mode === value
-                  ? "border-[#21192f] bg-[#21192f] text-[#f9ebd1] dark:border-[#f9ebd1]0 dark:bg-[#f9ebd1]0 dark:text-[#171126]"
+                  ? "border-[#21192f] bg-[#21192f] text-[#f9ebd1] dark:border-[#edfd57] dark:bg-[#edfd57] dark:text-[#171126]"
                   : `border-[#d8c9a8] ${lateNight ? "border-[#715e8b]" : "dark:border-[#715e8b]"}`
               }`}
             >
@@ -828,8 +1094,24 @@ export default function App() {
 
         <section
           aria-label="Compass"
-          className="relative mx-auto mt-5 aspect-square w-full max-w-[320px]"
+          data-pose={pose}
+          className="dial-stage relative mx-auto mt-5 aspect-square w-full max-w-[340px]"
         >
+          <div
+            className="dial-3d absolute inset-0"
+            style={
+              reducedMotion
+                ? undefined
+                : {
+                    transform: "rotateX(6deg)",
+                    boxShadow: `${
+                      relativeDeg !== null
+                        ? Math.round(-Math.sin((relativeDeg * Math.PI) / 180) * 10)
+                        : 0
+                    }px 18px 28px rgba(33, 25, 47, 0.28)`,
+                  }
+            }
+          >
           <div
             className={`absolute inset-0 rounded-full border-4 shadow-inner ${
               lateNight
@@ -872,7 +1154,7 @@ export default function App() {
               key={dot.id}
               title={dot.name}
               aria-hidden="true"
-              className={`absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full ${
+              className={`dial-dot absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full ${
                 dot.point.clamped
                   ? "bg-[#a58fc0]/60 dark:bg-[#715e8b]/60"
                   : "bg-[#715e8b] dark:bg-[#d8c9a8]"
@@ -886,37 +1168,60 @@ export default function App() {
           {targetDot && (
             <span
               aria-hidden="true"
-              className="absolute h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#21192f] bg-[#f9ebd1]0 dark:border-[#f9ebd1]"
+              className="dial-dot target-dot absolute h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#21192f] bg-[#edfd57] dark:border-[#f9ebd1]"
               style={{
                 left: `${50 + targetDot.x * 48}%`,
                 top: `${50 + targetDot.y * 48}%`,
               }}
             />
           )}
+          {lockPulse > 0 && (
+            <span
+              key={`lock-${lockPulse}`}
+              aria-hidden="true"
+              className="pose-pulse absolute inset-6 rounded-full border-4 border-[#edfd57]"
+            />
+          )}
+          {arrivalPulse > 0 && (
+            <span
+              key={`arrived-${arrivalPulse}`}
+              aria-hidden="true"
+              className="pose-pulse pose-pulse-big absolute inset-2 rounded-full border-4 border-[#b1ffcf]"
+            />
+          )}
           <div
             className="compass-arrow absolute inset-0 flex items-center justify-center"
-            style={{ transform: `rotate(${arrowDeg}deg)` }}
+            style={{
+              transform: `translate(${arrowFrame.arcX}px, ${arrowFrame.arcY}px) rotate(${arrowFrame.deg}deg) scale(${arrowFrame.scaleX}, ${arrowFrame.scaleY})`,
+            }}
             aria-hidden="true"
           >
             <Navigation
-              className={`${lateNight ? "h-44 w-44" : "h-36 w-36"} fill-[#ff826d] text-[#21192f] drop-shadow`}
+              className={`${lateNight ? "h-44 w-44" : "h-36 w-36"} ${
+                pose === "searching"
+                  ? "fill-[#a58fc0] text-[#715e8b] opacity-60"
+                  : "fill-[#ff826d] text-[#21192f]"
+              } drop-shadow`}
               strokeWidth={1}
             />
           </div>
           <div className="absolute inset-0 flex items-center justify-center">
             <span
-              className={`flex h-12 w-12 items-center justify-center rounded-full ${
-                lateNight
-                  ? "bg-[#f9ebd1] text-[#21192f]"
-                  : "bg-[#21192f] text-[#f9ebd1] dark:bg-[#f9ebd1] dark:text-[#21192f]"
+              className={`centre-badge flex h-12 w-12 items-center justify-center rounded-full ${
+                pose === "arrived"
+                  ? "scale-110 bg-[#b1ffcf] text-[#21192f]"
+                  : lateNight
+                    ? "bg-[#f9ebd1] text-[#21192f]"
+                    : "bg-[#21192f] text-[#f9ebd1] dark:bg-[#f9ebd1] dark:text-[#21192f]"
               }`}
             >
               <Store className="h-6 w-6" aria-hidden="true" />
             </span>
           </div>
+          </div>
         </section>
         <p className={`mt-2 text-center text-xs ${mutedClasses}`}>
-          Rings at 100, 300 and 500 m. Dots are other Spatis, the amber
+          Rings at 100, 300 and 500 m. Dots are other Spatis, the lime
           dot is your target.
         </p>
         {calibrationHint && heading !== null && (
@@ -927,6 +1232,25 @@ export default function App() {
         )}
 
         <section aria-live="polite" className="mt-4 text-center">
+          <p className="mb-2">
+            <span
+              className={`inline-flex min-h-8 items-center rounded-full px-3 py-1 text-sm font-bold ${
+                pose === "arrived"
+                  ? "bg-[#b1ffcf] text-[#21192f]"
+                  : pose === "locked"
+                    ? "bg-[#edfd57] text-[#21192f]"
+                    : lateNight
+                      ? "bg-[#362951] text-[#d8c9a8]"
+                      : "bg-[#e2d4f0] text-[#362951] dark:bg-[#362951] dark:text-[#d8c9a8]"
+              }`}
+            >
+              {pose === "arrived"
+                ? "You are basically there"
+                : pose === "locked"
+                  ? "Locked on"
+                  : "Searching"}
+            </span>
+          </p>
           {target ? (
             <>
               <p className="text-lg font-semibold">
@@ -944,8 +1268,10 @@ export default function App() {
                 )}
               </p>
               <p className={`mt-1 ${lateNight ? "text-[#d8c9a8]" : "text-[#4a3f5e] dark:text-[#d8c9a8]"}`}>
-                {formatDistance(target.distanceM)} away, about{" "}
-                {walkingMinutes(target.distanceM)} min walk
+                <span className="text-4xl font-black tracking-tight">
+                  {formatDistance(target.distanceM)}
+                </span>{" "}
+                away, about {walkingMinutes(target.distanceM)} min walk
                 {target.street ? `, ${target.street}` : ""}
               </p>
               {mode === "spati" && (
@@ -966,8 +1292,9 @@ export default function App() {
                   {target.pinnedLabel}{" "}
                   <button
                     type="button"
-                    className="font-semibold underline underline-offset-4"
+                    className="inline-flex min-h-12 items-center px-2 font-semibold underline underline-offset-4"
                     onClick={() => {
+                      recordUse("target-switch");
                       setOverride(null);
                       setMeet(null);
                       setSelectedId(null);
@@ -1019,6 +1346,16 @@ export default function App() {
                 "Tap Refresh to load Spatis near you."}
             </p>
           )}
+          {!target &&
+            position !== null &&
+            ((mode === "spati" && data.kind === "loading") ||
+              (mode !== "spati" && places?.state === "loading")) && (
+              <div className="mx-auto mt-4 max-w-xs space-y-2" aria-hidden="true">
+                <span className="skeleton-line block h-5 w-3/4 rounded" />
+                <span className="skeleton-line block h-5 w-1/2 rounded" />
+                <span className="skeleton-line block h-5 w-2/3 rounded" />
+              </div>
+            )}
           {heading === null && target && (
             <p className={`mt-2 text-sm ${mutedClasses}`}>
               Compass heading unavailable, so the arrow points north-up.
@@ -1034,36 +1371,76 @@ export default function App() {
           )}
         </section>
 
-        <section className="mt-6 grid grid-cols-2 gap-3">
-          <button
-            type="button"
-            onClick={startLocation}
-            className="flex min-h-12 items-center justify-center gap-2 rounded-full bg-[#21192f] px-4 py-3 font-semibold text-[#f9ebd1] dark:bg-[#f9ebd1]0 dark:text-[#171126]"
-          >
-            <LocateFixed className="h-5 w-5" aria-hidden="true" />
-            Find my Spati
-          </button>
-          <button
-            type="button"
-            onClick={() => position && void refreshData(position)}
-            disabled={!position || data.kind === "loading"}
-            className={`flex min-h-12 items-center justify-center gap-2 rounded-full border-2 px-4 py-3 font-semibold disabled:opacity-40 ${
-              lateNight ? "border-[#f9ebd1]" : "border-[#21192f] dark:border-[#f9ebd1]"
-            }`}
-          >
-            <RefreshCw className="h-5 w-5" aria-hidden="true" />
-            Refresh
-          </button>
+        {/*
+          Principles 13 and 19: the two primary actions live in a
+          familiar bottom bar, big and thumb-reachable, Find biggest.
+          Everything else is a smaller secondary choice (Hick, 15).
+        */}
+        <section
+          aria-label="Primary actions"
+          className={`fixed inset-x-0 bottom-0 z-10 border-t backdrop-blur ${
+            lateNight
+              ? "border-[#362951] bg-[#171126]/90"
+              : "border-[#e5d9bd] bg-[#f9ebd1]/90 dark:border-[#362951] dark:bg-[#171126]/90"
+          }`}
+          style={{
+            paddingBottom: "max(12px, env(safe-area-inset-bottom))",
+          }}
+        >
+          <div className="mx-auto flex w-full max-w-md gap-3 px-5 pt-3">
+            <button
+              type="button"
+              onClick={() => {
+                recordUse("find");
+                startLocation();
+              }}
+              className="flex min-h-14 flex-[1.5] items-center justify-center gap-2 rounded-full bg-[#21192f] px-4 py-3 text-lg font-bold text-[#f9ebd1] shadow-md dark:bg-[#edfd57] dark:text-[#171126]"
+            >
+              <LocateFixed className="h-6 w-6" aria-hidden="true" />
+              Find my Spati
+            </button>
+            <button
+              type="button"
+              aria-busy={refreshing}
+              onClick={() => {
+                if (!position) return;
+                recordUse("refresh");
+                void refreshData(position);
+              }}
+              disabled={!position || data.kind === "loading"}
+              className={`flex min-h-14 flex-1 items-center justify-center gap-2 rounded-full border-2 px-4 py-3 font-semibold disabled:opacity-40 ${
+                lateNight ? "border-[#f9ebd1]" : "border-[#21192f] dark:border-[#f9ebd1]"
+              }`}
+            >
+              <RefreshCw
+                className={`h-5 w-5 ${refreshing ? "spin-slow" : ""}`}
+                aria-hidden="true"
+              />
+              {refreshing ? "Refreshing" : "Refresh"}
+            </button>
+          </div>
+        </section>
+
+        <section aria-label="Filters" className="mt-6">
+          <h2 className={`text-sm font-bold uppercase tracking-wide ${mutedClasses}`}>
+            Filters
+          </h2>
           {compassState === "needs-permission" && (
             <button
               type="button"
               onClick={() => void enableCompass()}
-              className="col-span-2 flex min-h-12 items-center justify-center gap-2 rounded-full border-2 border-[#ff826d] px-4 py-3 font-semibold text-[#362951] dark:text-[#b1ffcf]"
+              className="mt-2 flex min-h-14 w-full items-center justify-center gap-2 rounded-full border-2 border-[#ff826d] px-4 py-3 font-semibold text-[#362951] dark:text-[#b1ffcf]"
             >
               <Compass className="h-5 w-5" aria-hidden="true" />
               Enable compass
             </button>
           )}
+          {compassNote && (
+            <p className="mt-2 rounded-2xl border border-[#ff826d] px-4 py-3 text-sm">
+              {compassNote}
+            </p>
+          )}
+          <div className="mt-2 grid grid-cols-2 gap-3">
           <label
             className={`flex min-h-12 cursor-pointer items-center justify-between gap-2 rounded-full border px-4 py-3 ${
               lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"
@@ -1077,10 +1454,11 @@ export default function App() {
               type="checkbox"
               checked={openNowOnly}
               onChange={(event) => {
+                recordUse("filter");
                 setOpenNowOnly(event.target.checked);
                 setSelectedId(null);
               }}
-              className="h-6 w-6 shrink-0 accent-[#362951]"
+              className="h-7 w-7 shrink-0 accent-[#362951]"
             />
           </label>
           <label
@@ -1096,18 +1474,20 @@ export default function App() {
               type="checkbox"
               checked={settings.cardOnly}
               onChange={(event) => {
+                recordUse("filter");
                 updatePersonal((prev) => ({
                   ...prev,
                   settings: { ...prev.settings, cardOnly: event.target.checked },
                 }));
                 setSelectedId(null);
               }}
-              className="h-6 w-6 shrink-0 accent-[#362951]"
+              className="h-7 w-7 shrink-0 accent-[#362951]"
             />
           </label>
+          </div>
         </section>
 
-        <p className={`mt-3 text-center text-sm ${mutedClasses}`}>
+        <p className={`mt-3 text-center text-xs ${mutedClasses} ${pose === "searching" ? "" : "opacity-70"}`}>
           {location.kind === "live" &&
             `Location live${location.accuracyM ? `, accurate to about ${Math.round(location.accuracyM)} m` : ""}.`}
           {location.kind === "stale" &&
@@ -1130,16 +1510,17 @@ export default function App() {
               Next nearest
             </h2>
             <ul className={`mt-2 divide-y rounded-2xl border ${cardClasses} ${lateNight ? "divide-[#362951]" : "divide-[#e5d9bd] dark:divide-[#362951]"}`}>
-              {ranked.slice(0, 6).map((spati) => (
+              {ranked.slice(0, 5).map((spati) => (
                 <li key={spati.id}>
                   <button
                     type="button"
                     onClick={() => {
+                      recordUse("target-switch");
                       setSelectedId(spati.id);
                       setOverride(null);
                     }}
                     aria-pressed={target?.id === spati.id}
-                    className={`flex w-full items-center justify-between gap-3 px-4 py-3 text-left ${
+                    className={`row-motion flex min-h-12 w-full items-center justify-between gap-3 px-4 py-3 text-left ${
                       target?.id === spati.id
                         ? lateNight
                           ? "bg-[#362951] font-semibold"
@@ -1177,13 +1558,16 @@ export default function App() {
               Next nearest
             </h2>
             <ul className={`mt-2 divide-y rounded-2xl border ${cardClasses} ${lateNight ? "divide-[#362951]" : "divide-[#e5d9bd] dark:divide-[#362951]"}`}>
-              {places.list.slice(0, 6).map((place) => (
+              {places.list.slice(0, 5).map((place) => (
                 <li key={place.id}>
                   <button
                     type="button"
-                    onClick={() => setSelectedId(place.id)}
+                    onClick={() => {
+                      recordUse("target-switch");
+                      setSelectedId(place.id);
+                    }}
                     aria-pressed={target?.id === place.id}
-                    className={`flex w-full items-center justify-between gap-3 px-4 py-3 text-left ${
+                    className={`row-motion flex min-h-12 w-full items-center justify-between gap-3 px-4 py-3 text-left ${
                       target?.id === place.id ? "bg-[#e2d4f0] font-semibold dark:bg-[#362951]" : ""
                     }`}
                   >
@@ -1201,9 +1585,9 @@ export default function App() {
         <section className="mt-6">
           <button
             type="button"
-            onClick={() => setShowMore((value) => !value)}
+            onClick={() => (showMore ? closeMore() : openMore())}
             aria-expanded={showMore}
-            className="flex min-h-11 items-center gap-2 font-semibold text-[#362951] underline underline-offset-4 dark:text-[#b1ffcf]"
+            className="flex min-h-12 items-center gap-2 font-semibold text-[#362951] underline underline-offset-4 dark:text-[#b1ffcf]"
           >
             More: favourite, notes, share, history, settings
             <ChevronDown
@@ -1213,7 +1597,14 @@ export default function App() {
           </button>
 
           {showMore && (
-            <div className="mt-3 space-y-6">
+            <div
+              className="panel-in mt-3 space-y-6"
+              style={
+                panelPlan.animate
+                  ? { animationDuration: `${panelPlan.durationMs}ms` }
+                  : undefined
+              }
+            >
               {target && mode === "spati" && (
                 <div>
                   <h2 className={`text-sm font-bold uppercase tracking-wide ${mutedClasses}`}>
@@ -1222,7 +1613,7 @@ export default function App() {
                   <div className="mt-2 grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      className={`flex min-h-11 items-center justify-center gap-2 rounded-full border px-3 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
+                      className={`flex min-h-12 items-center justify-center gap-2 rounded-full border px-3 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
                       onClick={() => {
                         updatePersonal((prev) => ({
                           ...prev,
@@ -1240,7 +1631,7 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      className={`flex min-h-11 items-center justify-center gap-2 rounded-full border px-3 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
+                      className={`flex min-h-12 items-center justify-center gap-2 rounded-full border px-3 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
                       onClick={() => {
                         const visit = {
                           id: target.id,
@@ -1261,7 +1652,7 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      className={`flex min-h-11 items-center justify-center gap-2 rounded-full border px-3 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
+                      className={`flex min-h-12 items-center justify-center gap-2 rounded-full border px-3 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
                       onClick={() =>
                         void shareText(
                           `Spati: ${target.name}`,
@@ -1276,7 +1667,7 @@ export default function App() {
                     <button
                       type="button"
                       disabled={!position}
-                      className={`flex min-h-11 items-center justify-center gap-2 rounded-full border px-3 font-medium disabled:opacity-40 ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
+                      className={`flex min-h-12 items-center justify-center gap-2 rounded-full border px-3 font-medium disabled:opacity-40 ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
                       onClick={() => {
                         if (!position) return;
                         const url = buildMeetUrl(window.location.href, {
@@ -1296,7 +1687,7 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      className={`flex min-h-11 items-center justify-center gap-2 rounded-full border px-3 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
+                      className={`flex min-h-12 items-center justify-center gap-2 rounded-full border px-3 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
                       onClick={() => void findPark()}
                     >
                       <TreePine className="h-4 w-4" aria-hidden="true" />
@@ -1305,7 +1696,7 @@ export default function App() {
                     {personal.favouriteId && !isFavourite && (
                       <button
                         type="button"
-                        className={`flex min-h-11 items-center justify-center gap-2 rounded-full border px-3 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
+                        className={`flex min-h-12 items-center justify-center gap-2 rounded-full border px-3 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
                         onClick={() => {
                           const favourite =
                             data.kind === "ready"
@@ -1349,7 +1740,7 @@ export default function App() {
                       </p>
                       <button
                         type="button"
-                        className="mt-2 min-h-11 rounded-full bg-[#21192f] px-4 font-semibold text-[#f9ebd1] dark:bg-[#f9ebd1]0 dark:text-[#171126]"
+                        className="mt-2 min-h-12 rounded-full bg-[#21192f] px-4 font-semibold text-[#f9ebd1] dark:bg-[#edfd57] dark:text-[#171126]"
                         onClick={() =>
                           setOverride({
                             id: park.id,
@@ -1409,7 +1800,7 @@ export default function App() {
                     </label>
                     <button
                       type="button"
-                      className="mt-2 flex min-h-11 items-center gap-2 rounded-full border border-red-700 px-4 font-medium text-red-800 dark:text-red-300"
+                      className="mt-2 flex min-h-12 items-center gap-2 rounded-full border border-red-700 px-4 font-medium text-red-800 dark:text-red-300"
                       onClick={() => {
                         const report = {
                           id: target.id,
@@ -1475,6 +1866,9 @@ export default function App() {
                   Settings
                 </h2>
                 <div className="mt-2 space-y-2">
+                  <h3 className={`pt-1 text-sm font-semibold ${mutedClasses}`}>
+                    Finding
+                  </h3>
                   <label className={`flex min-h-12 cursor-pointer items-center justify-between gap-2 rounded-2xl border px-4 py-3 ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}>
                     <span className="inline-flex items-center gap-2 font-medium">
                       <Moon className="h-4 w-4" aria-hidden="true" />
@@ -1491,13 +1885,16 @@ export default function App() {
                           },
                         }))
                       }
-                      className={`min-h-11 rounded-xl border px-2 ${lateNight ? "border-[#715e8b] bg-[#21192f]" : "border-[#d8c9a8] bg-white dark:border-[#715e8b] dark:bg-[#21192f]"}`}
+                      className={`min-h-12 rounded-xl border px-2 ${lateNight ? "border-[#715e8b] bg-[#21192f]" : "border-[#d8c9a8] bg-white dark:border-[#715e8b] dark:bg-[#21192f]"}`}
                     >
                       <option value="auto">Auto after 22:00</option>
                       <option value="on">Always on</option>
                       <option value="off">Off</option>
                     </select>
                   </label>
+                  <h3 className={`pt-2 text-sm font-semibold ${mutedClasses}`}>
+                    Cues
+                  </h3>
                   <label className={`flex min-h-12 cursor-pointer items-center justify-between gap-2 rounded-2xl border px-4 py-3 ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}>
                     <span className="font-medium">
                       <Vibrate className="mr-2 inline h-4 w-4" aria-hidden="true" />
@@ -1518,7 +1915,7 @@ export default function App() {
                           settings: { ...prev.settings, vibrate: event.target.checked },
                         }))
                       }
-                      className="h-6 w-6 shrink-0 accent-[#362951]"
+                      className="h-7 w-7 shrink-0 accent-[#362951]"
                     />
                   </label>
                   <label className={`flex min-h-12 cursor-pointer items-center justify-between gap-2 rounded-2xl border px-4 py-3 ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}>
@@ -1546,9 +1943,47 @@ export default function App() {
                           settings: { ...prev.settings, sound: event.target.checked },
                         }));
                       }}
-                      className="h-6 w-6 shrink-0 accent-[#362951]"
+                      className="h-7 w-7 shrink-0 accent-[#362951]"
                     />
                   </label>
+                </div>
+
+                <div className="mt-2 space-y-2">
+                  <h3 className={`pt-1 text-sm font-semibold ${mutedClasses}`}>
+                    Motion
+                  </h3>
+                  <label className={`flex min-h-12 cursor-pointer items-center justify-between gap-2 rounded-2xl border px-4 py-3 ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}>
+                    <span className="font-medium">
+                      Reduce motion
+                      <span className={`block text-sm font-normal ${mutedClasses}`}>
+                        Auto follows your device. On stops non-essential
+                        animation; state changes stay instant either way.
+                      </span>
+                    </span>
+                    <select
+                      value={settings.reduceMotion}
+                      onChange={(event) => {
+                        recordUse("toggle");
+                        updatePersonal((prev) => ({
+                          ...prev,
+                          settings: {
+                            ...prev.settings,
+                            reduceMotion: event.target
+                              .value as typeof settings.reduceMotion,
+                          },
+                        }));
+                      }}
+                      className={`min-h-12 shrink-0 rounded-xl border px-2 ${lateNight ? "border-[#715e8b] bg-[#21192f]" : "border-[#d8c9a8] bg-white dark:border-[#715e8b] dark:bg-[#21192f]"}`}
+                    >
+                      <option value="auto">Auto</option>
+                      <option value="on">On</option>
+                      <option value="off">Off</option>
+                    </select>
+                  </label>
+                  <p className={`text-sm ${mutedClasses}`}>
+                    Animations also calm down on their own the more you
+                    use each action, so the app gets out of your way.
+                  </p>
                 </div>
 
                 {!standalone && (
@@ -1561,7 +1996,7 @@ export default function App() {
                     {installPrompt ? (
                       <button
                         type="button"
-                        className="mt-2 flex min-h-11 items-center gap-2 rounded-full bg-[#21192f] px-4 font-semibold text-[#f9ebd1] dark:bg-[#f9ebd1]0 dark:text-[#171126]"
+                        className="mt-2 flex min-h-12 items-center gap-2 rounded-full bg-[#21192f] px-4 font-semibold text-[#f9ebd1] dark:bg-[#edfd57] dark:text-[#171126]"
                         onClick={() => void installPrompt.prompt()}
                       >
                         <Download className="h-4 w-4" aria-hidden="true" />
@@ -1588,7 +2023,7 @@ export default function App() {
                     <div className="mt-2 flex flex-wrap gap-2">
                       <button
                         type="button"
-                        className={`min-h-11 rounded-full border px-4 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
+                        className={`min-h-12 rounded-full border px-4 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
                         onClick={() => {
                           void navigator.clipboard
                             .writeText(exportReports(personal.hidden))
@@ -1600,7 +2035,7 @@ export default function App() {
                       </button>
                       <button
                         type="button"
-                        className={`min-h-11 rounded-full border px-4 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
+                        className={`min-h-12 rounded-full border px-4 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
                         onClick={() => {
                           const blob = new Blob([exportReports(personal.hidden)], {
                             type: "text/plain",
@@ -1616,7 +2051,7 @@ export default function App() {
                       </button>
                       <button
                         type="button"
-                        className={`min-h-11 rounded-full border px-4 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
+                        className={`min-h-12 rounded-full border px-4 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
                         onClick={() =>
                           updatePersonal((prev) => ({ ...prev, hidden: [] }))
                         }
@@ -1633,38 +2068,106 @@ export default function App() {
                   type="button"
                   onClick={() => setShowManual((value) => !value)}
                   aria-expanded={showManual}
-                  className="flex min-h-11 items-center gap-2 font-semibold text-[#362951] underline underline-offset-4 dark:text-[#b1ffcf]"
+                  className="flex min-h-12 items-center gap-2 font-semibold text-[#362951] underline underline-offset-4 dark:text-[#b1ffcf]"
                 >
                   <MapPin className="h-5 w-5" aria-hidden="true" />
                   No location? Pick a place instead
                 </button>
                 {showManual && (
                   <div className="mt-3">
-                    <div className="flex flex-wrap gap-2">
-                      {NEIGHBOURHOODS.map((place) => (
-                        <button
-                          key={place.name}
-                          type="button"
-                          onClick={() => pickManual(place.at, place.name)}
-                          className={`min-h-11 rounded-full border px-4 py-2 font-medium ${lateNight ? "border-[#715e8b] bg-[#21192f]" : "border-[#d8c9a8] bg-white/70 dark:border-[#715e8b] dark:bg-[#21192f]"}`}
-                        >
-                          {place.name}
-                        </button>
-                      ))}
-                    </div>
+                    <label className="block">
+                      <span className="sr-only">Search neighbourhoods</span>
+                      <input
+                        type="search"
+                        placeholder="Search neighbourhoods, umlauts optional"
+                        value={hoodQuery}
+                        onChange={(event) => setHoodQuery(event.target.value)}
+                        className={`min-h-12 w-full rounded-xl border px-3 ${lateNight ? "border-[#715e8b] bg-[#21192f]" : "border-[#d8c9a8] bg-white dark:border-[#715e8b] dark:bg-[#21192f]"}`}
+                      />
+                    </label>
+                    {chunk(
+                      NEIGHBOURHOODS.filter((place) =>
+                        matchesSearch(hoodQuery, place.name),
+                      ),
+                      5,
+                    ).map((group, groupIndex) => (
+                      <div
+                        key={groupIndex}
+                        className="mt-2 flex flex-wrap gap-2"
+                      >
+                        {group.map((place) => (
+                          <button
+                            key={place.name}
+                            type="button"
+                            onClick={() => {
+                              setManualError(null);
+                              pickManual(place.at, place.name);
+                            }}
+                            className={`chip-motion min-h-12 rounded-full border px-4 py-2 font-medium ${lateNight ? "border-[#715e8b] bg-[#21192f]" : "border-[#d8c9a8] bg-white/70 dark:border-[#715e8b] dark:bg-[#21192f]"}`}
+                          >
+                            {place.name}
+                          </button>
+                        ))}
+                      </div>
+                    ))}
+                    {NEIGHBOURHOODS.every(
+                      (place) => !matchesSearch(hoodQuery, place.name),
+                    ) && (
+                      <p className={`mt-2 text-sm ${mutedClasses}`}>
+                        No neighbourhood matches that. Try Mitte, or paste
+                        coordinates below.
+                      </p>
+                    )}
                     <form
-                      className="mt-4 grid grid-cols-[1fr_1fr_auto] gap-2"
+                      className="mt-4 flex gap-2"
                       onSubmit={(event) => {
                         event.preventDefault();
-                        const lat = Number(latInput);
-                        const lon = Number(lonInput);
+                        const parsed = parseCoordinatePair(pasteInput);
+                        if (parsed) {
+                          setManualError(null);
+                          pickManual(parsed, "pasted coordinates");
+                        } else {
+                          setManualError(
+                            "Could not read those coordinates. Paste a pair like 52.5200, 13.4050 or 52,5200 13,4050.",
+                          );
+                        }
+                      }}
+                    >
+                      <label className="sr-only" htmlFor="paste-coords">
+                        Paste coordinates
+                      </label>
+                      <input
+                        id="paste-coords"
+                        placeholder="Paste coordinates, any format"
+                        value={pasteInput}
+                        onChange={(event) => setPasteInput(event.target.value)}
+                        className={`min-h-12 min-w-0 flex-1 rounded-xl border px-3 ${lateNight ? "border-[#715e8b] bg-[#21192f]" : "border-[#d8c9a8] bg-white dark:border-[#715e8b] dark:bg-[#21192f]"}`}
+                      />
+                      <button
+                        type="submit"
+                        className="min-h-12 shrink-0 rounded-xl bg-[#21192f] px-4 font-semibold text-[#f9ebd1] dark:bg-[#edfd57] dark:text-[#171126]"
+                      >
+                        Go
+                      </button>
+                    </form>
+                    <form
+                      className="mt-3 grid grid-cols-[1fr_1fr_auto] gap-2"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        const lat = parseLooseNumber(latInput);
+                        const lon = parseLooseNumber(lonInput);
                         if (
-                          Number.isFinite(lat) &&
-                          Number.isFinite(lon) &&
+                          lat !== null &&
+                          lon !== null &&
                           Math.abs(lat) <= 90 &&
                           Math.abs(lon) <= 180
                         ) {
+                          setManualError(null);
                           pickManual({ lat, lon }, "entered coordinates");
+                        } else {
+                          setManualError(
+                            "Latitude and longitude need to be numbers, for example 52,5200 and 13,4050. Comma decimals are fine.",
+                          );
                         }
                       }}
                     >
@@ -1677,7 +2180,7 @@ export default function App() {
                         placeholder="Latitude"
                         value={latInput}
                         onChange={(event) => setLatInput(event.target.value)}
-                        className={`min-h-11 rounded-xl border px-3 ${lateNight ? "border-[#715e8b] bg-[#21192f]" : "border-[#d8c9a8] bg-white dark:border-[#715e8b] dark:bg-[#21192f]"}`}
+                        className={`min-h-12 min-w-0 rounded-xl border px-3 ${lateNight ? "border-[#715e8b] bg-[#21192f]" : "border-[#d8c9a8] bg-white dark:border-[#715e8b] dark:bg-[#21192f]"}`}
                       />
                       <label className="sr-only" htmlFor="lon">
                         Longitude
@@ -1688,15 +2191,20 @@ export default function App() {
                         placeholder="Longitude"
                         value={lonInput}
                         onChange={(event) => setLonInput(event.target.value)}
-                        className={`min-h-11 rounded-xl border px-3 ${lateNight ? "border-[#715e8b] bg-[#21192f]" : "border-[#d8c9a8] bg-white dark:border-[#715e8b] dark:bg-[#21192f]"}`}
+                        className={`min-h-12 min-w-0 rounded-xl border px-3 ${lateNight ? "border-[#715e8b] bg-[#21192f]" : "border-[#d8c9a8] bg-white dark:border-[#715e8b] dark:bg-[#21192f]"}`}
                       />
                       <button
                         type="submit"
-                        className="min-h-11 rounded-xl bg-[#21192f] px-4 font-semibold text-[#f9ebd1] dark:bg-[#f9ebd1]0 dark:text-[#171126]"
+                        className="min-h-12 rounded-xl bg-[#21192f] px-4 font-semibold text-[#f9ebd1] dark:bg-[#edfd57] dark:text-[#171126]"
                       >
                         Go
                       </button>
                     </form>
+                    {manualError && (
+                      <p role="alert" className="mt-2 text-sm font-medium">
+                        {manualError}
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
@@ -1707,14 +2215,14 @@ export default function App() {
         {toast && (
           <div
             role="status"
-            className="fixed inset-x-4 bottom-4 z-10 mx-auto flex max-w-md items-center justify-between gap-3 rounded-2xl bg-[#21192f] px-4 py-3 text-[#f9ebd1] shadow-lg dark:bg-[#f9ebd1]0 dark:text-[#171126]"
+            className="toast-in fixed inset-x-4 bottom-28 z-20 mx-auto flex max-w-md items-center justify-between gap-3 rounded-2xl bg-[#21192f] px-4 py-3 text-[#f9ebd1] shadow-lg dark:bg-[#edfd57] dark:text-[#171126]"
           >
             <span className="text-sm font-medium">{toast.message}</span>
             <span className="flex shrink-0 gap-1">
               {toast.undo && (
                 <button
                   type="button"
-                  className="flex min-h-11 items-center gap-1 rounded-full px-3 font-semibold underline underline-offset-4"
+                  className="flex min-h-12 items-center gap-1 rounded-full px-3 font-semibold underline underline-offset-4"
                   onClick={() => {
                     toast.undo?.();
                     setToast(null);
@@ -1727,7 +2235,7 @@ export default function App() {
               <button
                 type="button"
                 aria-label="Dismiss"
-                className="flex min-h-11 min-w-11 items-center justify-center rounded-full"
+                className="flex min-h-12 min-w-12 items-center justify-center rounded-full"
                 onClick={() => setToast(null)}
               >
                 <X className="h-5 w-5" aria-hidden="true" />

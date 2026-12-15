@@ -1,4 +1,5 @@
 import type { LateNightSetting } from "./confidence";
+import type { ReduceMotionSetting } from "./motion";
 
 /**
  * Everything personal lives on the device only: hidden reports,
@@ -28,6 +29,8 @@ export interface Settings {
   sound: boolean;
   lateNight: LateNightSetting;
   cardOnly: boolean;
+  /** Animation amount: auto follows the device, on always calms. */
+  reduceMotion: ReduceMotionSetting;
 }
 
 export interface PersonalState {
@@ -43,6 +46,7 @@ export const DEFAULT_SETTINGS: Settings = {
   sound: false,
   lateNight: "auto",
   cardOnly: false,
+  reduceMotion: "auto",
 };
 
 export const EMPTY_PERSONAL: PersonalState = {
@@ -71,7 +75,15 @@ export function loadPersonal(
       notes:
         parsed.notes && typeof parsed.notes === "object" ? parsed.notes : {},
       visits: Array.isArray(parsed.visits) ? parsed.visits : [],
-      settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
+      settings: {
+        ...DEFAULT_SETTINGS,
+        ...(parsed.settings ?? {}),
+        reduceMotion:
+          parsed.settings?.reduceMotion === "on" ||
+          parsed.settings?.reduceMotion === "off"
+            ? parsed.settings.reduceMotion
+            : "auto",
+      },
     };
   } catch {
     return EMPTY_PERSONAL;
