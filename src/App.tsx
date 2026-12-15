@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import {
   cardinalDirection,
+  distanceMeters,
   directionHint,
   formatDistance,
   normalizeHeading,
@@ -20,6 +21,7 @@ import {
   fetchSpatis,
   filterOpenNow,
   loadCache,
+  nearbyBerlinPack,
   rankSpatis,
   saveCache,
   type RankedSpati,
@@ -47,15 +49,19 @@ type LocationState =
   | { kind: "manual"; at: LatLon; label: string }
   | { kind: "denied"; message: string };
 
+const fetchTime = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Berlin" });
+
 type DataState =
   | { kind: "none" }
   | { kind: "loading" }
-  | { kind: "ready"; spatis: Spati[]; source: "live" | "cache"; fetchedAt: number }
+  | { kind: "ready"; spatis: Spati[]; source: "live" | "cache" | "pack"; fetchedAt: number }
   | { kind: "error"; message: string };
 
 interface OrientationEventWithCompass extends DeviceOrientationEvent {
   webkitCompassHeading?: number;
 }
+
+type CompassOrientation = typeof DeviceOrientationEvent & { requestPermission?: () => Promise<string> };
 
 export default function App() {
   const [location, setLocation] = useState<LocationState>({ kind: "idle" });
@@ -72,8 +78,12 @@ export default function App() {
   });
   const [heading, setHeading] = useState<number | null>(null);
   const [compassState, setCompassState] = useState<
-    "unknown" | "on" | "needs-permission" | "unavailable"
-  >("unknown");
+    "on" | "needs-permission" | "unavailable"
+  >(() => {
+    const ctor = window.DeviceOrientationEvent as CompassOrientation | undefined;
+    if (!ctor) return "unavailable";
+    return typeof ctor.requestPermission === "function" ? "needs-permission" : "on";
+  });
   const [openNowOnly, setOpenNowOnly] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showManual, setShowManual] = useState(false);
@@ -81,6 +91,7 @@ export default function App() {
   const [lonInput, setLonInput] = useState("");
   const headingRef = useRef<number | null>(null);
   const watchRef = useRef<number | null>(null);
+  const activeSearch = useRef(0);
 
   const position: LatLon | null =
     location.kind === "live" || location.kind === "manual" ? location.at : null;
@@ -101,35 +112,32 @@ export default function App() {
     : 0;
 
   const refreshData = useCallback(async (centre: LatLon) => {
-    setData((prev) =>
-      prev.kind === "ready" ? prev : { kind: "loading" },
-    );
+    const search = ++activeSearch.current;
+    setData({ kind: "loading" });
     try {
       let spatis = await fetchSpatis(centre, 2000);
+      if (search !== activeSearch.current) return;
       let radius = 2000;
       if (spatis.length === 0) {
         radius = 6000;
         spatis = await fetchSpatis(centre, radius);
       }
+      if (search !== activeSearch.current) return;
       saveCache(centre, radius, spatis);
-      setData({
-        kind: "ready",
-        spatis,
-        source: "live",
-        fetchedAt: Date.now(),
+      setData({ kind: "ready", spatis, source: "live", fetchedAt: Date.now() });
+    } catch {
+      if (search !== activeSearch.current) return;
+      const cache = loadCache();
+      if (cache?.centre && Number.isFinite(cache.fetchedAt) && Math.abs(cache.fetchedAt) <= 8.64e15 && distanceMeters(cache.centre, centre) <= 500 && cache.spatis.length) {
+        setData({ kind: "ready", source: "cache", ...cache });
+        return;
+      }
+      const pack = await nearbyBerlinPack(centre);
+      if (search !== activeSearch.current) return;
+      setData(pack ? { kind: "ready", source: "pack", ...pack } : {
+        kind: "error",
+        message: "Live shop data is temporarily unavailable, and there are no saved shops for this area.",
       });
-    } catch (error) {
-      setData((prev) =>
-        prev.kind === "ready"
-          ? prev
-          : {
-              kind: "error",
-              message:
-                error instanceof Error
-                  ? error.message
-                  : "Could not load Spati data.",
-            },
-      );
     }
   }, []);
 
@@ -188,11 +196,7 @@ export default function App() {
   );
 
   const enableCompass = useCallback(async () => {
-    const ctor = window.DeviceOrientationEvent as
-      | (typeof DeviceOrientationEvent & {
-          requestPermission?: () => Promise<string>;
-        })
-      | undefined;
+    const ctor = window.DeviceOrientationEvent as CompassOrientation | undefined;
     if (!ctor) {
       setCompassState("unavailable");
       return;
@@ -213,20 +217,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const ctor = window.DeviceOrientationEvent as
-      | (typeof DeviceOrientationEvent & {
-          requestPermission?: () => Promise<string>;
-        })
-      | undefined;
-    if (!ctor) {
-      setCompassState("unavailable");
-      return;
-    }
-    if (typeof ctor.requestPermission === "function") {
-      setCompassState("needs-permission");
-    } else {
-      setCompassState("on");
-    }
+    if (!window.DeviceOrientationEvent) return;
     const onOrientation = (event: DeviceOrientationEvent) => {
       const compass = (event as OrientationEventWithCompass)
         .webkitCompassHeading;
@@ -384,7 +375,12 @@ export default function App() {
             </form>
           </div>
           {hasPosition && data.kind === "ready" && (
-            <p className="data-note">{data.spatis.length} shops · {data.source === "cache" ? "Saved on this device" : "OpenStreetMap"}</p>
+            <div className="data-note" role="status">
+              <p>{data.spatis.length} shops · {data.source === "cache" ? "Saved on this device" : data.source === "pack" ? "Berlin shop snapshot" : "OpenStreetMap"}</p>
+              {data.source !== "live" && (
+                <p className="mt-1 text-xs leading-snug">Live search unavailable. {data.source === "pack" ? "Map data as of" : "Last fetched"} <time dateTime={new Date(data.fetchedAt).toISOString()}>{fetchTime.format(data.fetchedAt)} Berlin time</time>. Shops and hours may have changed.</p>
+              )}
+            </div>
           )}
         </section>
 
@@ -406,7 +402,7 @@ export default function App() {
       </div>
       <footer className="spaeti-footer">
         <span>NO ACCOUNT. JUST A SPÄTI.</span>
-        <p>Shop data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>. Finding shops sends a search area to OpenStreetMap's Overpass service.</p>
+        <p>Shop data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>. Finding shops sends a search area to an OpenStreetMap Overpass provider (BBBike or Private.coffee).</p>
       </footer>
     </main>
   );
