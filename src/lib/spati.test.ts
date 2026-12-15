@@ -1,6 +1,7 @@
 import {
   buildOverpassQuery,
   filterOpenNow,
+  fetchSpatis,
   loadCache,
   parseOverpass,
   rankSpatis,
@@ -107,5 +108,24 @@ describe("cache", () => {
   it("corrupt cache reads as empty", () => {
     const storage = { getItem: () => "not json" };
     expect(loadCache(storage)).toBeNull();
+  });
+});
+
+
+describe("live shop data", () => {
+  it("tries a Berlin service first and skips an XHTML error even with status 200", async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("<?xml version='1.0'?><error>Temporary outage</error>", { status: 200 }))
+      .mockResolvedValueOnce(Response.json({ elements: [{ type: "node", id: 1, lat: 52.52, lon: 13.42 }] }));
+    const shops = await fetchSpatis(ALEX, 2000, fetcher);
+    expect(shops).toHaveLength(1);
+    expect(fetcher.mock.calls[0][0]).toContain("bbbike.org");
+    expect(fetcher.mock.calls[1][0]).toContain("private.coffee");
+  });
+  it("gives a readable service error and never treats an error payload as no shops", async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ remark: "query timed out", elements: [] }))
+      .mockResolvedValueOnce(new Response("<html>502</html>", { status: 502 }));
+    await expect(fetchSpatis(ALEX, 2000, fetcher)).rejects.toThrow("Live shop data is temporarily unavailable.");
   });
 });
