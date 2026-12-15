@@ -3,9 +3,7 @@ import {
   Compass,
   LocateFixed,
   MapPin,
-  Navigation,
   RefreshCw,
-  Store,
 } from "lucide-react";
 import {
   cardinalDirection,
@@ -259,273 +257,190 @@ export default function App() {
     [],
   );
 
+  const hasPosition = position !== null;
+  const locationLabel =
+    location.kind === "manual" ? location.label : "Custom location";
+  const currentArea = location.kind === "live" ? "Live location" : locationLabel;
+  const useGpsLabel =
+    location.kind === "asking"
+      ? "Finding you…"
+      : location.kind === "live"
+        ? "Update location"
+        : "Find my Späti";
+  const headingLabel =
+    relativeDeg !== null
+      ? directionHint(relativeDeg)
+      : target ? `Head ${cardinalDirection(target.bearingDeg)}` : "";
+
   return (
-    <main className="min-h-dvh bg-amber-50 text-stone-900 dark:bg-stone-950 dark:text-amber-50">
-      <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-5 pb-8 pt-4">
-        <header className="flex items-baseline justify-between">
-          <h1 className="font-display text-2xl font-bold tracking-tight">
-            Spaeti Way
-          </h1>
-          <span className="text-sm text-stone-500 dark:text-stone-400">
-            {APP_VERSION}
-          </span>
-        </header>
-        <p className="mt-1 text-sm text-stone-600 dark:text-stone-300">
-          The compass points to your nearest Spati.
-        </p>
+    <main className={`spaeti-shell${hasPosition ? " is-navigating" : ""}`}>
+      <header className="masthead">
+        <div className="brand"><span className="brand-mark" aria-hidden="true">✳</span> Späti Way</div>
+        <span className="masthead-meta">BERLIN, DE <span>{APP_VERSION}</span></span>
+      </header>
 
-        <section
-          aria-label="Compass"
-          className="relative mx-auto mt-6 aspect-square w-full max-w-[320px]"
-        >
-          <div className="absolute inset-0 rounded-full border-4 border-stone-900/80 bg-white/60 shadow-inner dark:border-amber-50/70 dark:bg-stone-900" />
-          {["N", "E", "S", "W"].map((label, i) => (
-            <span
-              key={label}
-              className="absolute left-1/2 top-1/2 text-sm font-bold text-stone-500 dark:text-stone-400"
-              style={{
-                transform: `translate(-50%, -50%) rotate(${i * 90}deg) translateY(-132px) rotate(${-i * 90}deg)`,
-              }}
-            >
-              {label}
-            </span>
-          ))}
-          <div
-            className="compass-arrow absolute inset-0 flex items-center justify-center"
-            style={{ transform: `rotate(${arrowDeg}deg)` }}
-            aria-hidden="true"
-          >
-            <Navigation
-              className="h-36 w-36 fill-amber-500 text-amber-600 drop-shadow"
-              strokeWidth={1}
-            />
-          </div>
-          <div className="absolute inset-0 flex items-center justify-center">
-            <span className="flex h-12 w-12 items-center justify-center rounded-full bg-stone-900 text-amber-50 dark:bg-amber-50 dark:text-stone-900">
-              <Store className="h-6 w-6" aria-hidden="true" />
-            </span>
-          </div>
+      <div className="spaeti-grid">
+        <section className="kiosk-poster" aria-labelledby="poster-title">
+          <div className="poster-kicker"><span aria-hidden="true" /> BERLIN'S CORNER-SHOP COMPASS</div>
+          <h1 id="poster-title">SPÄTI{" "}<br /><span>OR BUST.</span></h1>
+          <p>The compass for your nearest Späti.</p>
+          <div className="poster-aside">Your bottle deposit won't spend itself.</div>
+          <div className="poster-stamp" aria-hidden="true"><span>KEIN</span><span>STRESS.</span><b>✷</b></div>
         </section>
 
-        <section aria-live="polite" className="mt-6 text-center">
-          {target ? (
-            <>
-              <p className="text-lg font-semibold">
-                {relativeDeg !== null
-                  ? directionHint(relativeDeg)
-                  : `Head ${cardinalDirection(target.bearingDeg)}`}
-              </p>
-              <p className="font-display text-3xl font-bold">{target.name}</p>
-              <p className="mt-1 text-stone-600 dark:text-stone-300">
-                {formatDistance(target.distanceM)} away, about{" "}
-                {walkingMinutes(target.distanceM)} min walk
-                {target.street ? `, ${target.street}` : ""}
-              </p>
-              <p className="mt-1 text-sm font-medium text-amber-700 dark:text-amber-400">
-                {openLabel(target.openingHours)}
-                {target.openingHours ? ` (${target.openingHours})` : ""}
-              </p>
-            </>
-          ) : (
-            <p className="text-stone-600 dark:text-stone-300">
-              {location.kind === "idle" &&
-                "Tap Find my Spati and allow location. No account, nothing tracked."}
-              {location.kind === "asking" && "Asking for your location..."}
-              {location.kind === "denied" && location.message}
-              {(location.kind === "live" || location.kind === "manual") &&
-                data.kind === "loading" &&
-                "Loading Spatis from OpenStreetMap..."}
-              {(location.kind === "live" || location.kind === "manual") &&
-                data.kind === "error" &&
-                `Spati data failed to load: ${data.message}`}
-              {(location.kind === "live" || location.kind === "manual") &&
-                data.kind === "ready" &&
-                "No Spati found nearby. Try turning off the open-now filter, or refresh."}
-              {(location.kind === "live" || location.kind === "manual") &&
-                data.kind === "none" &&
-                "Tap Refresh to load Spatis near you."}
-            </p>
-          )}
-          {heading === null && target && (
-            <p className="mt-2 text-sm text-stone-500 dark:text-stone-400">
-              Compass heading unavailable, so the arrow points north-up.
-              Hold the phone flat and turn until north on the dial matches
-              real north, then follow the arrow.
-            </p>
-          )}
-        </section>
-
-        <section className="mt-6 grid grid-cols-2 gap-3">
-          <button
-            type="button"
-            onClick={startLocation}
-            className="flex min-h-12 items-center justify-center gap-2 rounded-full bg-stone-900 px-4 py-3 font-semibold text-amber-50 dark:bg-amber-500 dark:text-stone-950"
-          >
-            <LocateFixed className="h-5 w-5" aria-hidden="true" />
-            Find my Spati
-          </button>
-          <button
-            type="button"
-            onClick={() => position && void refreshData(position)}
-            disabled={!position || data.kind === "loading"}
-            className="flex min-h-12 items-center justify-center gap-2 rounded-full border-2 border-stone-900 px-4 py-3 font-semibold disabled:opacity-40 dark:border-amber-50"
-          >
-            <RefreshCw className="h-5 w-5" aria-hidden="true" />
-            Refresh
-          </button>
-          {compassState === "needs-permission" && (
-            <button
-              type="button"
-              onClick={() => void enableCompass()}
-              className="col-span-2 flex min-h-12 items-center justify-center gap-2 rounded-full border-2 border-amber-600 px-4 py-3 font-semibold text-amber-800 dark:text-amber-300"
-            >
-              <Compass className="h-5 w-5" aria-hidden="true" />
-              Enable compass
+        <section className="radar" aria-labelledby="radar-title">
+          <header className="radar-bar">
+            <h2 id="radar-title"><span aria-hidden="true">◉</span> Späti radar</h2>
+            <span className="radar-status">{target ? (heading === null ? "NORTH UP" : "PHONE COMPASS") : "STANDBY"}</span>
+          </header>
+          <span className="sr-only" role="status">{target && `Selected shop: ${target.name}`}</span>
+          <div className="radar-display">
+            <RadarDial arrowDeg={arrowDeg} hasTarget={Boolean(target)} />
+            {target ? (
+              <div className="target-panel">
+                <div className="direction-tag"><Compass size={15} aria-hidden="true" /> {headingLabel}</div>
+                <h3>{target.name}</h3>
+                <p>{formatDistance(target.distanceM)} away · about {walkingMinutes(target.distanceM)} min on foot</p>
+                {target.street && <p>{target.street}</p>}
+                <p className="shop-hours">
+                  <strong>{openLabel(target.openingHours)}</strong>
+                  {target.openingHours && target.openingHours.trim() !== "24/7" && <span> · {target.openingHours}</span>}
+                </p>
+                {heading === null && <p className="compass-note">No phone heading. The arrow uses north as up.</p>}
+              </div>
+            ) : (
+              <div className="target-panel target-placeholder" role="status">
+                {location.kind === "idle" ? (
+                  <><h3>Point me at the snacks.</h3><p>Use your location or pick a Kiez.</p></>
+                ) : location.kind === "asking" ? (
+                  <><h3>Finding your corner…</h3><p>Allow location in your browser to start.</p></>
+                ) : location.kind === "denied" ? (
+                  <><h3>Location unavailable</h3><p>{location.message}</p></>
+                ) : data.kind === "loading" ? (
+                  <><h3>Checking the Kiez…</h3><p>Looking up nearby Spätis on OpenStreetMap.</p></>
+                ) : data.kind === "error" ? (
+                  <><h3>Couldn't load shops</h3><p>{data.message} Try refreshing.</p></>
+                ) : data.kind === "ready" ? (
+                  <><h3>No Späti found nearby</h3><p>Try turning off Open now, or refresh.</p></>
+                ) : (
+                  <><h3>Ready when you are</h3><p>Tap Refresh to load nearby shops.</p></>
+                )}
+              </div>
+            )}
+          </div>
+          <div className="radar-controls">
+            <button type="button" onClick={startLocation} disabled={location.kind === "asking"} className="spaeti-button gps-button">
+              <LocateFixed size={19} aria-hidden="true" /> {useGpsLabel}
             </button>
+            {hasPosition ? (
+              <button type="button" onClick={() => void refreshData(position)} disabled={data.kind === "loading"} className="spaeti-button secondary-button">
+                <RefreshCw size={17} aria-hidden="true" /> Refresh
+              </button>
+            ) : (
+              <button type="button" onClick={() => setShowManual((value) => !value)} aria-expanded={showManual} aria-controls="manual-location" className="spaeti-button secondary-button">
+                <MapPin size={18} aria-hidden="true" /> Pick a Kiez
+              </button>
+            )}
+            {hasPosition && compassState === "needs-permission" && (
+              <button type="button" onClick={() => void enableCompass()} className="spaeti-button secondary-button compass-button">
+                <Compass size={18} aria-hidden="true" /> Enable phone compass
+              </button>
+            )}
+          </div>
+          {hasPosition && (
+            <div className="radar-context">
+              <label className="hours-filter">
+                <input type="checkbox" checked={openNowOnly} onChange={(event) => {
+                  setOpenNowOnly(event.target.checked);
+                  setSelectedId(null);
+                }} aria-describedby="hours-note" />
+                <span><strong>Open now</strong><small id="hours-note">Unknown hours still shown</small></span>
+              </label>
+              <button type="button" onClick={() => setShowManual((value) => !value)} aria-expanded={showManual} aria-controls="manual-location" className="location-switch">
+                <MapPin size={15} aria-hidden="true" /> <span>{currentArea}<small>Change area</small></span>
+              </button>
+            </div>
           )}
-          <label className="col-span-2 flex min-h-12 cursor-pointer items-center justify-between rounded-full border border-stone-300 px-4 py-3 dark:border-stone-700">
-            <span className="font-medium">
-              Open now{" "}
-              <span className="text-sm text-stone-500 dark:text-stone-400">
-                (unknown hours still shown)
-              </span>
-            </span>
-            <input
-              type="checkbox"
-              checked={openNowOnly}
-              onChange={(event) => {
-                setOpenNowOnly(event.target.checked);
-                setSelectedId(null);
-              }}
-              className="h-6 w-6 accent-amber-600"
-            />
-          </label>
+          <div className="manual-location" id="manual-location" hidden={!showManual}>
+            <h3>Pick a Kiez</h3>
+            <div className="kiez-list">
+              {NEIGHBOURHOODS.map((place) => (
+                <button key={place.name} type="button" onClick={() => pickManual(place.at, place.name)} aria-pressed={location.kind === "manual" && location.label === place.name} className="kiez-button">
+                  {place.name}
+                </button>
+              ))}
+            </div>
+            <form className="coordinates" onSubmit={(event) => {
+              event.preventDefault();
+              const lat = Number(latInput);
+              const lon = Number(lonInput);
+              if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+                pickManual({ lat, lon }, "Custom coordinates");
+              }
+            }}>
+              <label>Latitude<input type="number" min={-90} max={90} step="any" required inputMode="decimal" value={latInput} onChange={(event) => setLatInput(event.target.value)} /></label>
+              <label>Longitude<input type="number" min={-180} max={180} step="any" required inputMode="decimal" value={lonInput} onChange={(event) => setLonInput(event.target.value)} /></label>
+              <button className="kiez-button" type="submit">Go</button>
+            </form>
+          </div>
+          {hasPosition && data.kind === "ready" && (
+            <p className="data-note">{data.spatis.length} shops · {data.source === "cache" ? "Saved on this device" : "OpenStreetMap"}</p>
+          )}
         </section>
-
-        <p className="mt-3 text-center text-sm text-stone-500 dark:text-stone-400">
-          {location.kind === "live" &&
-            `Location live${location.accuracyM ? `, accurate to about ${Math.round(location.accuracyM)} m` : ""}.`}
-          {location.kind === "manual" && `Showing from ${location.label}.`}
-          {data.kind === "ready" &&
-            ` ${data.spatis.length} Spatis loaded (${data.source === "cache" ? "saved on device" : "fresh from OpenStreetMap"}).`}
-          {compassState === "on" && heading !== null &&
-            ` Heading ${Math.round(heading)} degrees.`}
-          {compassState === "unavailable" && " No compass on this device."}
-        </p>
 
         {ranked.length > 1 && (
-          <section aria-label="Next nearest Spatis" className="mt-6">
-            <h2 className="text-sm font-bold uppercase tracking-wide text-stone-500 dark:text-stone-400">
-              Next nearest
-            </h2>
-            <ul className="mt-2 divide-y divide-stone-200 rounded-2xl border border-stone-200 bg-white/70 dark:divide-stone-800 dark:border-stone-800 dark:bg-stone-900">
+          <section className="alternatives" aria-labelledby="alternatives-title">
+            <div className="alternatives-header"><h2 id="alternatives-title">Plan B, C, D…</h2><p>More shops nearby</p></div>
+            <ul>
               {ranked.slice(0, 6).map((spati) => (
                 <li key={spati.id}>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedId(spati.id)}
-                    aria-pressed={target?.id === spati.id}
-                    className={`flex w-full items-center justify-between gap-3 px-4 py-3 text-left ${
-                      target?.id === spati.id
-                        ? "bg-amber-100 font-semibold dark:bg-stone-800"
-                        : ""
-                    }`}
-                  >
-                    <span>
-                      <span className="block">{spati.name}</span>
-                      <span className="block text-sm text-stone-500 dark:text-stone-400">
-                        {openLabel(spati.openingHours)}
-                        {spati.street ? `, ${spati.street}` : ""}
-                      </span>
-                    </span>
-                    <span className="shrink-0 font-medium">
-                      {formatDistance(spati.distanceM)}
-                    </span>
+                  <button type="button" onClick={() => setSelectedId(spati.id)} aria-pressed={target?.id === spati.id}>
+                    <span><strong>{spati.name}</strong><small>{openLabel(spati.openingHours)}{spati.street ? ` · ${spati.street}` : ""}</small></span>
+                    <span className="alternative-distance">{formatDistance(spati.distanceM)}</span>
                   </button>
                 </li>
               ))}
             </ul>
           </section>
         )}
-
-        <section className="mt-6">
-          <button
-            type="button"
-            onClick={() => setShowManual((value) => !value)}
-            aria-expanded={showManual}
-            className="flex min-h-11 items-center gap-2 font-semibold text-amber-800 underline underline-offset-4 dark:text-amber-300"
-          >
-            <MapPin className="h-5 w-5" aria-hidden="true" />
-            No location? Pick a place instead
-          </button>
-          {showManual && (
-            <div className="mt-3">
-              <div className="flex flex-wrap gap-2">
-                {NEIGHBOURHOODS.map((place) => (
-                  <button
-                    key={place.name}
-                    type="button"
-                    onClick={() => pickManual(place.at, place.name)}
-                    className="min-h-11 rounded-full border border-stone-300 bg-white/70 px-4 py-2 font-medium dark:border-stone-700 dark:bg-stone-900"
-                  >
-                    {place.name}
-                  </button>
-                ))}
-              </div>
-              <form
-                className="mt-4 grid grid-cols-[1fr_1fr_auto] gap-2"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  const lat = Number(latInput);
-                  const lon = Number(lonInput);
-                  if (
-                    Number.isFinite(lat) &&
-                    Number.isFinite(lon) &&
-                    Math.abs(lat) <= 90 &&
-                    Math.abs(lon) <= 180
-                  ) {
-                    pickManual({ lat, lon }, "entered coordinates");
-                  }
-                }}
-              >
-                <label className="sr-only" htmlFor="lat">
-                  Latitude
-                </label>
-                <input
-                  id="lat"
-                  inputMode="decimal"
-                  placeholder="Latitude"
-                  value={latInput}
-                  onChange={(event) => setLatInput(event.target.value)}
-                  className="min-h-11 rounded-xl border border-stone-300 bg-white px-3 dark:border-stone-700 dark:bg-stone-900"
-                />
-                <label className="sr-only" htmlFor="lon">
-                  Longitude
-                </label>
-                <input
-                  id="lon"
-                  inputMode="decimal"
-                  placeholder="Longitude"
-                  value={lonInput}
-                  onChange={(event) => setLonInput(event.target.value)}
-                  className="min-h-11 rounded-xl border border-stone-300 bg-white px-3 dark:border-stone-700 dark:bg-stone-900"
-                />
-                <button
-                  type="submit"
-                  className="min-h-11 rounded-xl bg-stone-900 px-4 font-semibold text-amber-50 dark:bg-amber-500 dark:text-stone-950"
-                >
-                  Go
-                </button>
-              </form>
-            </div>
-          )}
-        </section>
-
-        <footer className="mt-auto pt-8 text-center text-xs text-stone-500 dark:text-stone-400">
-          Spati data from OpenStreetMap contributors. Your location stays on
-          your device, only the search area is sent to OpenStreetMap.
-        </footer>
       </div>
+      <footer className="spaeti-footer">
+        <span>NO ACCOUNT. JUST A SPÄTI.</span>
+        <p>Shop data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>. Finding shops sends a search area to OpenStreetMap's Overpass service.</p>
+      </footer>
     </main>
+  );
+}
+
+function RadarDial({ arrowDeg, hasTarget }: { arrowDeg: number; hasTarget: boolean }) {
+  return (
+    <svg className="radar-dial" viewBox="0 0 240 240" aria-hidden="true">
+      <circle cx="120" cy="120" r="115" className="dial-rim" />
+      <circle cx="120" cy="120" r="87" className="dial-guide" />
+      <circle cx="120" cy="120" r="65" className="dial-guide" />
+      {Array.from({ length: 36 }, (_, i) => (
+        <line key={i} x1="120" y1="7" x2="120" y2={i % 9 === 0 ? 16 : 12} className={i % 9 === 0 ? "dial-major" : "dial-minor"} transform={`rotate(${i * 10} 120 120)`} />
+      ))}
+      <g className="dial-labels" textAnchor="middle" dominantBaseline="central">
+        <text x="120" y="29">N</text><text x="212" y="120">E</text>
+        <text x="120" y="211">S</text><text x="28" y="120">W</text>
+      </g>
+      {hasTarget && (
+        <g className="compass-arrow" style={{ transform: `rotate(${arrowDeg}deg)` }}>
+          <path d="M120 43 145 91 128 84 128 112 112 112 112 84 95 91Z" className="dial-pointer" />
+        </g>
+      )}
+      <circle cx="120" cy="120" r="49" className="kiosk-disc" />
+      <g className="kiosk-drawing" strokeLinejoin="round" strokeWidth="2.6">
+        <path d="M90 111h60v40H90z" fill="#f9e8cb" />
+        <path d="M95 91h50v14H95z" fill="#ff826d" />
+        <path d="m95 105-9 14q4 7 12 2 7 5 14 0 8 5 16 0 7 5 14 0 8 5 12-2l-9-14z" fill="#b1ffcf" />
+        <path d="m106 105-3 14m15-14v14m13-14 3 14" fill="none" />
+        <path d="M98 129h21v12H98zm28 0h15v22h-15z" fill="#30244f" />
+        <path d="M105 129v12m7-12v12" stroke="#f9e8cb" strokeWidth="1.2" />
+        <path d="M80 145h6m-3-3v6m72-52h8m-4-4v8" stroke="#f9e8cb" strokeWidth="1.8" />
+      </g>
+      <text x="120" y="100.5" className="kiosk-sign" textAnchor="middle">SPÄTI</text>
+    </svg>
   );
 }
