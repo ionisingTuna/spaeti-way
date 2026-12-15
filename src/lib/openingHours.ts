@@ -136,3 +136,35 @@ export function openLabel(
   if (open === false) return "Closed now";
   return "Hours unknown";
 }
+
+/** True when the hours string means open around the clock. */
+export function is24h(openingHours: string | undefined | null): boolean {
+  return openingHours?.trim() === "24/7";
+}
+
+/**
+ * Latest closing time in minutes from midnight across all rules, where
+ * overnight closes count past 1440 (02:00 close is 1560). Null when the
+ * hours are missing or too complex to parse. 24/7 returns 1440.
+ */
+export function latestCloseMinutes(
+  openingHours: string | undefined | null,
+): number | null {
+  if (!openingHours) return null;
+  let latest: number | null = null;
+  for (const raw of openingHours.split(";")) {
+    const rule = parseRule(raw);
+    if (rule === null) return null;
+    for (const [, end] of rule.ranges) {
+      latest = latest === null ? end : Math.max(latest, end);
+    }
+  }
+  return latest;
+}
+
+/** Open late: 24/7, or closes at 23:00 or later (overnight counts). */
+export function opensLate(openingHours: string | undefined | null): boolean {
+  if (is24h(openingHours)) return true;
+  const latest = latestCloseMinutes(openingHours);
+  return latest !== null && latest >= 23 * 60;
+}

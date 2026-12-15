@@ -3,37 +3,66 @@
 A compass that points to the nearest Spati in Berlin. One job, done
 plainly: open it, allow location, follow the arrow.
 
-Version v0.1.1, shown at the top of the app.
+Version v0.2.0, shown at the top of the app.
 
 ## What it does
 
-- Big compass arrow pointing at the nearest Spati relative to the way
-  your phone is facing, with distance, walking time, name, street and
-  a plain direction hint ("Ahead to your right").
-- Open-now filter. Places known to be closed drop out; places with
-  unknown hours stay and are labelled, because most Berlin Spatis have
-  no hours in OpenStreetMap and are open late anyway.
-- Next-nearest list. Tap any entry to point the compass at it instead.
-- Works offline with the last loaded Spatis, saved on the device.
-- Manual fallback: pick a neighbourhood or enter coordinates, handy
-  for testing or when location permission is off.
+- Big compass arrow to the nearest Spati, with distance, walking
+  time, name, street and a plain direction hint. Distance rings at
+  100, 300 and 500 m on the dial, with other Spatis as dots.
+- Open-now confidence in plain words: "Open now (hours listed)",
+  "Likely open", "Might be open", "Closed now". Sorting weights
+  distance by confidence, so a confirmed-open place a little
+  further away beats an unknown one next door.
+- Late-night mode after 22:00 (auto, on or off in Settings): late
+  and 24/7 places first, bigger arrow, darker screen.
+- Card payment filter from OpenStreetMap payment tags. Unknown is
+  labelled as unknown, never guessed.
+- Modes for toilets and cash machines, plus "Park after the Spati"
+  for the nearest park or garden to sit in.
+- Share a Spati link that opens the compass on the same place, and
+  "Meet at the Spati" links. Meet links encode where the sender
+  was plus a 2 hour expiry. Honest limit: with no accounts and no
+  server they cannot update live; they are a snapshot, not tracking.
+- Offline Berlin pack: all 1,791 convenience shops and kiosks in
+  Berlin from OpenStreetMap (generated 2026-12-15), bundled and
+  lazy-loaded for instant results. Refresh still fetches live data.
+- Faster first fix: last known location shows instantly, labelled
+  stale with its age, while a fresh fix loads.
+- Pocket cues: optional vibration when you face the target and
+  within 50 m, optional sound ticks whose rate follows alignment
+  (off by default). Compass calibration hint when heading is jumpy.
+- Sun and weather strip from Open-Meteo (free, no key): temperature,
+  sunset, rain-aware suggestion, saved copy shown offline.
+- Under More: pin a Stammspati, personal price and stock notes,
+  mark visited, visit history with streaks and neighbourhoods
+  covered, and "Not a Spati" reports that hide a place locally
+  with undo and exportable correction notes. All on device only.
+- Installable PWA that opens straight to the arrow. The service
+  worker is network-first for pages, so updates are never stuck;
+  a prompt offers the new version instead of swapping mid-session.
+- Manual fallback: pick a neighbourhood or enter coordinates.
 - Light and dark follow your device. No account, no tracking.
 
-## Data source
+## Data sources
 
-Spati locations come from OpenStreetMap through the Overpass API:
-`shop=convenience` and `shop=kiosk` within 2 km (6 km if nothing is
-found), including `opening_hours` where mappers recorded them.
+Spati, park, toilet and cash machine locations come from
+OpenStreetMap through the Overpass API, including `opening_hours`
+and `payment:*` tags where mappers recorded them. The bundled
+Berlin pack is the same data for the whole city; regenerate it with
+`node scripts/generate-berlin-pack.mjs`. Weather is Open-Meteo.
 Berlin is the focus, but nothing hard-fails outside Berlin; it just
 points at the nearest convenience shop or kiosk wherever you are.
 
 ## Privacy
 
-Your location stays on your device. The only thing sent anywhere is
-the search area (a centre point and radius) to OpenStreetMap's
-Overpass API, which is how the Spati list is fetched. Cached Spatis
-live in your browser storage on your device. No analytics, no
-accounts, no cookies.
+Your location stays on your device. The only things sent anywhere
+are the search area (a centre point and radius) to OpenStreetMap's
+Overpass API, and a rounded position (about 1 km) to Open-Meteo
+for weather. Notes, history, favourite, reports and settings live
+in your browser storage on your device. No analytics, no accounts,
+no cookies. Meet links contain the sender's location because that
+is the point of them; they expire after 2 hours.
 
 ## Compass notes
 
@@ -41,6 +70,8 @@ accounts, no cookies.
 - Android Chrome usually reports heading without a prompt.
 - Desktop browsers have no compass, so the arrow points north-up and
   the app says which cardinal direction to head.
+- Vibration works on Android Chrome; iPhone Safari does not support
+  it, and the setting says so.
 
 ## Develop
 
@@ -54,8 +85,10 @@ npm run check
 ```
 
 `npm run check` runs typecheck, lint, tests and build. Tests cover
-bearing and distance math, nearest sorting, open-now parsing and
-compass heading normalisation.
+bearing and distance math, open-now confidence and sorting,
+late-night rules, card payment parsing, share and meet link
+encode/decode and expiry, history streaks, pocket cue logic,
+compass jitter, ring math, weather parsing and the offline pack.
 
 ## Test on a phone
 
