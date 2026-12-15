@@ -1,19 +1,16 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import path from "path";
+import { componentTagger } from "lovable-tagger";
 
-// lovable-tagger pulls in esbuild (native postinstall), so only load it in
-// development. Production builds must never import it: deploy environments
-// that block postinstall scripts (bun) would fail loading this config.
-export default defineConfig(async ({ mode }) => {
-  const plugins = [...react()];
-  if (mode === "development") {
-    const { componentTagger } = await import("lovable-tagger");
-    plugins.push(componentTagger());
-  }
-  return {
-    server: { host: "::", port: 8081 },
-    plugins,
-    resolve: { alias: { "@": path.resolve(import.meta.dirname, "./src") } },
-  };
+// Static config with an explicit plugins array so Cloudflare wrangler
+// can parse and modify it during deploy. lovable-tagger only runs in
+// development; production builds skip it.
+export default defineConfig({
+  server: { host: "::", port: 8081 },
+  plugins: [
+    react(),
+    process.env.NODE_ENV === "development" && componentTagger(),
+  ].filter(Boolean),
+  resolve: { alias: { "@": path.resolve(import.meta.dirname, "./src") } },
 });
