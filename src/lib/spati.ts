@@ -64,7 +64,7 @@ export interface RankedSpati extends Spati {
 
 const CACHE_KEY = "spaeti-way.cache.v1";
 
-interface CacheShape {
+export interface CacheShape {
   fetchedAt: number;
   centre: LatLon;
   radiusM: number;
@@ -122,10 +122,12 @@ export function parseOverpass(payload: unknown): Spati[] {
   return spatis;
 }
 
-const ENDPOINTS = [
-  "https://overpass-api.de/api/interpreter",
-  "https://overpass.kumi.systems/api/interpreter",
-];
+const BERLIN_ENDPOINT = "https://overpass-ber.bbbike.org/v1.0/osm-001/api/interpreter";
+const GLOBAL_ENDPOINT = "https://overpass.private.coffee/api/interpreter";
+
+function inBerlinArea(at: LatLon): boolean {
+  return at.lat >= 52.33 && at.lat <= 52.68 && at.lon >= 13.08 && at.lon <= 13.77;
+}
 
 export async function fetchSpatis(
   centre: LatLon,
@@ -133,23 +135,29 @@ export async function fetchSpatis(
   fetchFn: typeof fetch = fetch,
 ): Promise<Spati[]> {
   const query = buildOverpassQuery(centre, radiusM);
-  let lastError: unknown = null;
-  for (const endpoint of ENDPOINTS) {
+  const endpoints = inBerlinArea(centre) ? [BERLIN_ENDPOINT, GLOBAL_ENDPOINT] : [GLOBAL_ENDPOINT];
+  for (const endpoint of endpoints) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6500);
     try {
       const response = await fetchFn(endpoint, {
         method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: `data=${encodeURIComponent(query)}`,
+        body: new URLSearchParams({ data: query }),
+        signal: controller.signal,
       });
-      if (!response.ok) throw new Error(`Overpass answered ${response.status}`);
-      return parseOverpass(await response.json());
-    } catch (error) {
-      lastError = error;
+      if (!response.ok) continue;
+      const payload: unknown = await response.json();
+      if (!payload || typeof payload !== "object" ||
+        !("elements" in payload) || !Array.isArray(payload.elements) ||
+        ("remark" in payload && typeof payload.remark === "string" && payload.remark.trim())) continue;
+      return parseOverpass(payload);
+    } catch {
+      // Timeouts, XML error pages and bad JSON are upstream failures, not empty shop searches.
+    } finally {
+      clearTimeout(timer);
     }
   }
-  throw lastError instanceof Error
-    ? lastError
-    : new Error("Could not reach OpenStreetMap");
+  throw new Error("Live shop data is temporarily unavailable.");
 }
 
 export function rankSpatis(
