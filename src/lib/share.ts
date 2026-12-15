@@ -1,4 +1,5 @@
 import type { LatLon } from "./geo";
+import { parseLooseNumber } from "./input";
 
 /**
  * Share links, no backend and no accounts.
@@ -25,22 +26,89 @@ export function encodeTargetParam(target: SharedTarget): string {
   return parts.join(",");
 }
 
+/**
+ * Postel's law (principle 18): links get copied through messengers
+ * that mangle them, so spaces, semicolons, plus signs, double
+ * encoding and comma decimals all still decode. Only genuinely
+ * unreadable coordinates return null.
+ */
 export function decodeTargetParam(raw: string | null): SharedTarget | null {
   if (!raw) return null;
-  const [latRaw, lonRaw, nameRaw, idRaw] = raw.split(",");
-  const lat = Number(latRaw);
-  const lon = Number(lonRaw);
-  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
-  if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
-  let name = "Shared Spati";
-  let id: string | undefined;
-  try {
-    if (nameRaw) name = decodeURIComponent(nameRaw) || name;
-    if (idRaw) id = decodeURIComponent(idRaw);
-  } catch {
-    return null;
+  let text = raw.trim();
+  if (/%[0-9a-f]{2}/i.test(text)) {
+    try {
+      text = decodeURIComponent(text);
+    } catch {
+      // Keep the raw text; the parts below may still parse.
+    }
   }
-  return { lat, lon, name, id };
+  const parts = text.split(/[;,|]/).map((part) => part.trim());
+  let lat: number | null;
+  let lon: number | null;
+  let rest: string[];
+  // Comma decimals: "52,5200,13,4050,Name" splits into six parts.
+  const commaDecimal =
+    parts.length >= 4 &&
+    /^-?\d+$/.test(parts[0]) &&
+    /^\d{3,}$/.test(parts[1]) &&
+    /^-?\d+$/.test(parts[2]) &&
+    /^\d{3,}$/.test(parts[3]);
+  if (commaDecimal) {
+    lat = parseLooseNumber(`${parts[0]}.${parts[1]}`);
+    lon = parseLooseNumber(`${parts[2]}.${parts[3]}`);
+    rest = parts.slice(4);
+  } else {
+    lat = parseLooseNumber(parts[0]);
+    lon = parseLooseNumber(parts[1]);
+    rest = parts.slice(2);
+  }
+  if (lat === null || lon === null) return null;
+  if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+  const clean = (value: string | undefined) => {
+    if (!value) return undefined;
+    try {
+      return decodeURIComponent(value.replace(/\+/g, " ")).trim() || undefined;
+    } catch {
+      return value.replace(/\+/g, " ").trim() || undefined;
+    }
+  };
+  return { lat, lon, name: clean(rest[0]) ?? "Shared Spati", id: clean(rest[1]) };
+}
+
+export interface ShareParams {
+  target: SharedTarget | null;
+  meet: string | null;
+}
+
+/**
+ * Read share intent from a query string, tolerating the aliases and
+ * shapes people hand-edit: ?t=, ?target=, ?spati=, ?meet=, ?meetup=,
+ * or plain ?lat=&lon=&name= with comma decimals.
+ */
+export function readShareParams(params: URLSearchParams): ShareParams {
+  const meet = params.get("meet") ?? params.get("meetup");
+  if (meet) return { target: null, meet: meet.trim() };
+  const raw =
+    params.get("t") ?? params.get("target") ?? params.get("spati");
+  const target = decodeTargetParam(raw);
+  if (target) return { target, meet: null };
+  const lat = parseLooseNumber(params.get("lat") ?? params.get("latitude"));
+  const lon = parseLooseNumber(
+    params.get("lon") ?? params.get("lng") ?? params.get("longitude"),
+  );
+  if (
+    lat !== null &&
+    lon !== null &&
+    Math.abs(lat) <= 90 &&
+    Math.abs(lon) <= 180
+  ) {
+    const name = (params.get("name") ?? "").trim();
+    return {
+      target: { lat, lon, name: name || "Shared Spati" },
+      meet: null,
+    };
+  }
+  return { target: null, meet: null };
 }
 
 export function buildTargetUrl(base: string, target: SharedTarget): string {
@@ -110,7 +178,7 @@ export function decodeMeetParam(
   now: number = Date.now(),
 ): MeetDecode {
   if (!raw) return { kind: "invalid" };
-  const text = fromBase64Url(raw);
+  const text = fromBase64Url(raw.replace(/\s+/g, ""));
   if (!text) return { kind: "invalid" };
   try {
     const parsed = JSON.parse(text) as {
