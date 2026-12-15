@@ -1,5 +1,6 @@
 import {
   buildOverpassQuery,
+  cacheCovers,
   filterOpenNow,
   loadCache,
   parseOverpass,
@@ -99,10 +100,21 @@ describe("cache", () => {
       getItem: (k: string) => store.get(k) ?? null,
       setItem: (k: string, v: string) => void store.set(k, v),
     };
-    saveCache(ALEX, 2000, sample, storage);
+    saveCache(ALEX, 2000, sample, storage, tueNoon.getTime());
     const loaded = loadCache(storage);
     expect(loaded?.spatis).toHaveLength(3);
     expect(loaded?.radiusM).toBe(2000);
+    expect(loaded?.fetchedAt).toBe(tueNoon.getTime());
+  });
+  it("only reuses the saved snapshot near its original centre", () => {
+    const saved = { centre: ALEX };
+    expect(cacheCovers(saved, { lat: 52.5239, lon: 13.4132 })).toBe(true);
+    expect(cacheCovers(saved, { lat: 52.4458, lon: 13.573 })).toBe(false);
+  });
+  it("rejects snapshots without a usable date or centre", () => {
+    const read = (value: object) => loadCache({ getItem: () => JSON.stringify(value) });
+    expect(read({ spatis: sample, centre: ALEX })).toBeNull();
+    expect(read({ spatis: sample, fetchedAt: tueNoon.getTime(), centre: { lat: 91, lon: 0 } })).toBeNull();
   });
   it("corrupt cache reads as empty", () => {
     const storage = { getItem: () => "not json" };
