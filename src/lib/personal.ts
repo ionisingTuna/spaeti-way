@@ -1,12 +1,6 @@
 import type { LateNightSetting } from "./confidence";
 import type { ReduceMotionSetting } from "./motion";
-import {
-  cleanString,
-  isFiniteNumber,
-  isLatitude,
-  isLongitude,
-  isRecord,
-} from "./validate";
+import { isFiniteNumber, isLatitude, isLongitude, isRecord } from "./validate";
 
 /**
  * Everything personal lives on the device only: hidden reports,
@@ -68,41 +62,66 @@ const KEY = "spaeti-way.personal.v1";
 
 type StorageLike = Pick<Storage, "getItem" | "setItem">;
 
-// Caps keep a corrupt or bloated store from slowing every load.
-const MAX_REPORTS = 500;
-const MAX_VISITS = 5000;
-const MAX_NOTES = 500;
+/**
+ * Saved personal data is the user's own, so validation here only
+ * drops entries that are actually corrupt (wrong type, impossible
+ * coordinates, bad day format). Valid entries are preserved exactly:
+ * no length caps on notes or names and no count caps on collections.
+ * Truncating on load would become permanent data loss on the next
+ * save, for example when a settings toggle rewrites the whole state.
+ * localStorage itself bounds the total size.
+ */
+function savedString(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value : null;
+}
+
+/** Unknown fields from older or newer versions ride along untouched. */
+function preservedExtras(
+  value: Record<string, unknown>,
+): Record<string, unknown> {
+  const extras: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") {
+      continue;
+    }
+    extras[key] = entry;
+  }
+  return extras;
+}
 
 function cleanReport(value: unknown): Report | null {
   if (!isRecord(value)) return null;
-  const id = cleanString(value.id, 100);
-  const name = cleanString(value.name, 200);
+  const id = savedString(value.id);
+  const name = savedString(value.name);
   if (!id || !name || !isLatitude(value.lat) || !isLongitude(value.lon)) {
     return null;
   }
   return {
+    ...preservedExtras(value),
     id,
     name,
     lat: value.lat,
     lon: value.lon,
-    note: typeof value.note === "string" ? value.note.slice(0, 1000) : "",
+    note: typeof value.note === "string" ? value.note : "",
     at: isFiniteNumber(value.at) ? value.at : 0,
   };
 }
 
 function cleanVisit(value: unknown): Visit | null {
   if (!isRecord(value)) return null;
-  const id = cleanString(value.id, 100);
-  const name = cleanString(value.name, 200);
+  const id = savedString(value.id);
+  const name = savedString(value.name);
   const day =
     typeof value.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.day)
       ? value.day
       : null;
   if (!id || !name || !day) return null;
   return {
+    ...preservedExtras(value),
     id,
     name,
-    neighbourhood: cleanString(value.neighbourhood, 100) ?? "",
+    neighbourhood:
+      typeof value.neighbourhood === "string" ? value.neighbourhood : "",
     day,
   };
 }
@@ -110,10 +129,12 @@ function cleanVisit(value: unknown): Visit | null {
 function cleanNotes(value: unknown): Record<string, string> {
   if (!isRecord(value)) return {};
   const notes: Record<string, string> = {};
-  for (const [key, note] of Object.entries(value).slice(0, MAX_NOTES)) {
-    if (key === "__proto__" || key === "constructor") continue;
-    if (typeof note === "string" && note.trim()) {
-      notes[key.slice(0, 100)] = note.slice(0, 2000);
+  for (const [key, note] of Object.entries(value)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") {
+      continue;
+    }
+    if (typeof note === "string") {
+      notes[key] = note;
     }
   }
   return notes;
@@ -123,6 +144,7 @@ function cleanSettings(value: unknown): Settings {
   if (!isRecord(value)) return DEFAULT_SETTINGS;
   const triState = (v: unknown) => (v === "on" || v === "off" ? v : "auto");
   return {
+    ...preservedExtras(value),
     vibrate:
       typeof value.vibrate === "boolean"
         ? value.vibrate
@@ -147,17 +169,16 @@ export function loadPersonal(
     const parsed: unknown = JSON.parse(raw);
     if (!isRecord(parsed)) return EMPTY_PERSONAL;
     return {
+      ...preservedExtras(parsed),
       hidden: Array.isArray(parsed.hidden)
         ? parsed.hidden
-            .slice(0, MAX_REPORTS)
             .map(cleanReport)
             .filter((r): r is Report => r !== null)
         : [],
-      favouriteId: cleanString(parsed.favouriteId, 100),
+      favouriteId: savedString(parsed.favouriteId),
       notes: cleanNotes(parsed.notes),
       visits: Array.isArray(parsed.visits)
         ? parsed.visits
-            .slice(-MAX_VISITS)
             .map(cleanVisit)
             .filter((v): v is Visit => v !== null)
         : [],
