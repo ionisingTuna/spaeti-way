@@ -78,6 +78,7 @@ import {
   type PersonalState,
 } from "./lib/personal";
 import { facingCue, headingUnreliable, nearCue, tickIntervalMs } from "./lib/cues";
+import { stepSmoothedHeading } from "./lib/compass";
 import { RING_DISTANCES_M, ringFraction, ringPoint } from "./lib/rings";
 import {
   fetchWeather,
@@ -249,6 +250,7 @@ export default function App() {
   const [pasteInput, setPasteInput] = useState("");
   const [manualError, setManualError] = useState<string | null>(null);
   const [hoodQuery, setHoodQuery] = useState("");
+  const [hoodInput, setHoodInput] = useState("");
   const [lockPulse, setLockPulse] = useState(0);
   const [arrivalPulse, setArrivalPulse] = useState(0);
   const [arrowFrame, setArrowFrame] = useState({
@@ -260,6 +262,10 @@ export default function App() {
   });
 
   const headingRef = useRef<number | null>(null);
+  const headingTargetRef = useRef<number | null>(null);
+  const headingAnimRef = useRef<number | null>(null);
+  const headingFrameAtRef = useRef<number | null>(null);
+  const reducedMotionRef = useRef(false);
   const headingSamplesRef = useRef<number[]>([]);
   const watchRef = useRef<number | null>(null);
   const facingRef = useRef(false);
@@ -271,6 +277,8 @@ export default function App() {
   const usageRef = useRef(usage);
   const arrowDegRef = useRef(0);
   const arrowAnimRef = useRef<number | null>(null);
+  const arrowSwingRef = useRef(false);
+  const latestArrowDegRef = useRef(0);
   const prevTargetIdRef = useRef<string | null>(null);
   const prevPoseRef = useRef<Pose>("searching");
   const morePushedRef = useRef(false);
@@ -283,6 +291,66 @@ export default function App() {
     systemReducedMotion,
     settings.reduceMotion,
   );
+  reducedMotionRef.current = reducedMotion;
+
+  // Compass display smoothing: sensor readings land in a target ref
+  // whenever they arrive, and a requestAnimationFrame loop eases the
+  // shown heading towards it with a time-based low-pass filter
+  // (src/lib/compass.ts). Jumpy or sparse sensor data still looks
+  // like a calm, continuous glide, crossing north the short way.
+  // The loop stops once settled, so it costs nothing at rest.
+  // Reduced motion snaps straight to the reading, no glide.
+  const kickHeadingLoop = useCallback(() => {
+    if (headingAnimRef.current !== null) return;
+    const frame = (nowMs: number) => {
+      const target = headingTargetRef.current;
+      if (target === null) {
+        headingAnimRef.current = null;
+        headingFrameAtRef.current = null;
+        return;
+      }
+      const last = headingFrameAtRef.current;
+      headingFrameAtRef.current = nowMs;
+      const dtMs = last === null ? 16 : Math.min(100, nowMs - last);
+      const current = headingRef.current;
+      if (current === null || reducedMotionRef.current) {
+        headingRef.current = target;
+        setHeading(target);
+        headingAnimRef.current = null;
+        headingFrameAtRef.current = null;
+        return;
+      }
+      const step = stepSmoothedHeading(current, target, dtMs);
+      headingRef.current = step.heading;
+      setHeading(step.heading);
+      if (step.settled) {
+        headingAnimRef.current = null;
+        headingFrameAtRef.current = null;
+        return;
+      }
+      headingAnimRef.current = requestAnimationFrame(frame);
+    };
+    headingAnimRef.current = requestAnimationFrame(frame);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (headingAnimRef.current !== null) {
+        cancelAnimationFrame(headingAnimRef.current);
+      }
+      if (arrowAnimRef.current !== null) {
+        cancelAnimationFrame(arrowAnimRef.current);
+      }
+    },
+    [],
+  );
+
+  // Neighbourhood search: the input updates instantly, filtering
+  // waits for a short pause in typing so fast typing never stutters.
+  useEffect(() => {
+    const timer = window.setTimeout(() => setHoodQuery(hoodInput), 120);
+    return () => window.clearTimeout(timer);
+  }, [hoodInput]);
 
   useEffect(() => {
     const query = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -628,8 +696,15 @@ export default function App() {
       samples.push(next);
       if (samples.length > 24) samples.shift();
       setCalibrationHint(headingUnreliable(samples));
-      headingRef.current = smoothHeading(headingRef.current, next);
-      setHeading(headingRef.current);
+      // Low-pass the raw reading, then let the frame loop glide the
+      // display heading to it. First reading shows immediately.
+      headingTargetRef.current = smoothHeading(headingTargetRef.current, next);
+      if (headingRef.current === null) {
+        headingRef.current = headingTargetRef.current;
+        setHeading(headingRef.current);
+      } else {
+        kickHeadingLoop();
+      }
     };
     window.addEventListener("deviceorientationabsolute", onOrientation);
     window.addEventListener("deviceorientation", onOrientation);
@@ -637,7 +712,7 @@ export default function App() {
       window.removeEventListener("deviceorientationabsolute", onOrientation);
       window.removeEventListener("deviceorientation", onOrientation);
     };
-  }, []);
+  }, [kickHeadingLoop]);
 
   useEffect(
     () => () => {
@@ -711,9 +786,13 @@ export default function App() {
   // Principles 1, 2, 5, 6, 7, 9 and 20 on the arrow itself.
   // Target switch: anticipation wind-up, then an arcing swing with
   // slow in and out, follow-through overshoot and squash on landing.
-  // Heading drift on the same target: a short, snappy settle.
+  // Heading drift on the same target: no tween here at all, the
+  // displayed heading is already smoothed per frame (compass.ts),
+  // so the arrow simply follows it. Restarting a tween on every
+  // sensor tick was what made it crawl and stutter.
   // Reduced motion or heavy use: instant, no animation at all.
   useEffect(() => {
+    latestArrowDegRef.current = arrowDeg;
     const targetId = target?.id ?? null;
     const targetChanged = prevTargetIdRef.current !== targetId;
     prevTargetIdRef.current = targetId;
@@ -721,9 +800,20 @@ export default function App() {
     const turn = signedTurn(from, arrowDeg);
     const to = from + turn;
     const settle = () => {
-      arrowDegRef.current = to;
-      setArrowFrame({ deg: to, scaleX: 1, scaleY: 1, arcX: 0, arcY: 0 });
+      // Land on the freshest arrow angle, not the one captured when
+      // a swing started, so heading drift during a swing is kept.
+      const latest =
+        arrowDegRef.current +
+        signedTurn(arrowDegRef.current, latestArrowDegRef.current);
+      arrowDegRef.current = latest;
+      arrowSwingRef.current = false;
+      setArrowFrame({ deg: latest, scaleX: 1, scaleY: 1, arcX: 0, arcY: 0 });
     };
+    if (!targetChanged) {
+      // A target-switch swing owns the arrow until it lands.
+      if (!arrowSwingRef.current) settle();
+      return;
+    }
     if (arrowAnimRef.current !== null) {
       cancelAnimationFrame(arrowAnimRef.current);
       arrowAnimRef.current = null;
@@ -732,22 +822,20 @@ export default function App() {
       settle();
       return;
     }
-    const plan = targetChanged
-      ? planMotion({
-          action: "target-switch",
-          useCount: usageRef.current["target-switch"] ?? 0,
-          reducedMotion,
-          turnDeg: turn,
-        })
-      : null;
-    if (plan && !plan.animate) {
+    const plan = planMotion({
+      action: "target-switch",
+      useCount: usageRef.current["target-switch"] ?? 0,
+      reducedMotion,
+      turnDeg: turn,
+    });
+    if (!plan.animate) {
       settle();
       return;
     }
-    const durationMs = plan ? plan.durationMs : 120;
-    const anticipationMs = plan?.anticipationMs ?? 0;
-    const windDeg = plan ? anticipationDeg(turn, plan) : 0;
-    const overshoot = plan?.overshootDeg ?? 0;
+    const durationMs = plan.durationMs;
+    const anticipationMs = plan.anticipationMs;
+    const windDeg = anticipationDeg(turn, plan);
+    const overshoot = plan.overshootDeg;
     const strength = 0.6 + Math.min(1.4, overshoot / 6);
     const startedAt = performance.now();
     const frame = (nowMs: number) => {
@@ -770,13 +858,9 @@ export default function App() {
       const swingMs = Math.max(1, durationMs - anticipationMs);
       const t = Math.min(1, (elapsed - anticipationMs) / swingMs);
       const startDeg = from + windDeg;
-      const eased = plan
-        ? easeFollowThrough(t, strength)
-        : easeSlowInOut(t);
+      const eased = easeFollowThrough(t, strength);
       const deg = startDeg + (to - startDeg) * eased;
-      const squash = plan
-        ? squashAt(t, plan.squash)
-        : { scaleX: 1, scaleY: 1 };
+      const squash = squashAt(t, plan.squash);
       const lift = plan ? arcLift(t, plan.arcPx) : 0;
       arrowDegRef.current = deg;
       setArrowFrame({
@@ -793,13 +877,11 @@ export default function App() {
         settle();
       }
     };
+    arrowSwingRef.current = true;
     arrowAnimRef.current = requestAnimationFrame(frame);
-    return () => {
-      if (arrowAnimRef.current !== null) {
-        cancelAnimationFrame(arrowAnimRef.current);
-        arrowAnimRef.current = null;
-      }
-    };
+    // No cleanup cancel here: heading updates re-run this effect
+    // every frame, and cancelling would kill the swing. Unmount
+    // cleanup lives with the heading loop above.
   }, [arrowDeg, target?.id, reducedMotion]);
 
   // Principle 10, exaggerated feedback: a pulse ring on lock and a
@@ -958,7 +1040,7 @@ export default function App() {
     if (mode !== "spati") return [];
     return ranked
       .filter((spati) => spati.id !== target?.id)
-      .slice(0, 14)
+      .slice(0, 6)
       .map((spati) => ({
         id: spati.id,
         name: spati.name,
@@ -1093,7 +1175,11 @@ export default function App() {
         </nav>
 
         <section
-          aria-label="Compass"
+          aria-label={
+            target
+              ? `Compass pointing to ${target.name}, ${formatDistance(target.distanceM)} away`
+              : "Compass"
+          }
           data-pose={pose}
           className="dial-stage relative mx-auto mt-5 aspect-square w-full max-w-[340px]"
         >
@@ -1119,42 +1205,37 @@ export default function App() {
                 : "border-[#21192f]/80 bg-white/60 dark:border-[#f9ebd1]/70 dark:bg-[#21192f]"
             }`}
           />
+          {/* Distance rings stay as quiet guides, no labels on the
+              dial. One clear arrow, one lime target dot, north. */}
           {RING_DISTANCES_M.map((distance) => (
-            <div key={distance} aria-hidden="true">
-              <div
-                className={`absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-dashed ${
-                  lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"
-                }`}
-                style={{
-                  width: `${ringFraction(distance) * 100}%`,
-                  height: `${ringFraction(distance) * 100}%`,
-                }}
-              />
-              <span
-                className={`absolute left-1/2 -translate-x-1/2 text-[10px] font-medium ${mutedClasses}`}
-                style={{ top: `${50 - ringFraction(distance) * 50 + 1}%` }}
-              >
-                {distance} m
-              </span>
-            </div>
-          ))}
-          {["N", "E", "S", "W"].map((label, i) => (
-            <span
-              key={label}
-              className={`absolute left-1/2 top-1/2 text-sm font-bold ${mutedClasses}`}
+            <div
+              key={distance}
+              aria-hidden="true"
+              className={`absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-dashed opacity-60 ${
+                lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"
+              }`}
               style={{
-                transform: `translate(-50%, -50%) rotate(${i * 90}deg) translateY(-132px) rotate(${-i * 90}deg)`,
+                width: `${ringFraction(distance) * 100}%`,
+                height: `${ringFraction(distance) * 100}%`,
               }}
-            >
-              {label}
-            </span>
+            />
           ))}
+          <span
+            aria-hidden="true"
+            className={`absolute left-1/2 top-1/2 text-base font-black ${mutedClasses}`}
+            style={{
+              transform:
+                "translate(-50%, -50%) translateY(-132px)",
+            }}
+          >
+            N
+          </span>
           {dialDots.map((dot) => (
             <span
               key={dot.id}
               title={dot.name}
               aria-hidden="true"
-              className={`dial-dot absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full ${
+              className={`dial-dot absolute h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full opacity-50 ${
                 dot.point.clamped
                   ? "bg-[#a58fc0]/60 dark:bg-[#715e8b]/60"
                   : "bg-[#715e8b] dark:bg-[#d8c9a8]"
@@ -1197,7 +1278,7 @@ export default function App() {
             aria-hidden="true"
           >
             <Navigation
-              className={`${lateNight ? "h-44 w-44" : "h-36 w-36"} ${
+              className={`${lateNight ? "h-48 w-48" : "h-40 w-40"} ${
                 pose === "searching"
                   ? "fill-[#a58fc0] text-[#715e8b] opacity-60"
                   : "fill-[#ff826d] text-[#21192f]"
@@ -1207,7 +1288,7 @@ export default function App() {
           </div>
           <div className="absolute inset-0 flex items-center justify-center">
             <span
-              className={`centre-badge flex h-12 w-12 items-center justify-center rounded-full ${
+              className={`centre-badge flex h-10 w-10 items-center justify-center rounded-full ${
                 pose === "arrived"
                   ? "scale-110 bg-[#b1ffcf] text-[#21192f]"
                   : lateNight
@@ -1215,14 +1296,13 @@ export default function App() {
                     : "bg-[#21192f] text-[#f9ebd1] dark:bg-[#f9ebd1] dark:text-[#21192f]"
               }`}
             >
-              <Store className="h-6 w-6" aria-hidden="true" />
+              <Store className="h-5 w-5" aria-hidden="true" />
             </span>
           </div>
           </div>
         </section>
         <p className={`mt-2 text-center text-xs ${mutedClasses}`}>
-          Rings at 100, 300 and 500 m. Dots are other Spatis, the lime
-          dot is your target.
+          The lime dot is your target. Rings are 100, 300 and 500 m.
         </p>
         {calibrationHint && heading !== null && (
           <p className="mt-2 rounded-2xl border border-[#ff826d] px-4 py-3 text-center text-sm">
@@ -1253,12 +1333,12 @@ export default function App() {
           </p>
           {target ? (
             <>
-              <p className="text-lg font-semibold">
+              <p className="text-base font-semibold">
                 {relativeDeg !== null
                   ? directionHint(relativeDeg)
                   : `Head ${cardinalDirection(target.bearingDeg)}`}
               </p>
-              <p className="text-3xl font-black tracking-tight">
+              <p className="text-4xl font-black leading-tight tracking-tight">
                 {target.name}
                 {isFavourite && (
                   <Star
@@ -1267,15 +1347,17 @@ export default function App() {
                   />
                 )}
               </p>
-              <p className={`mt-1 ${lateNight ? "text-[#d8c9a8]" : "text-[#4a3f5e] dark:text-[#d8c9a8]"}`}>
-                <span className="text-4xl font-black tracking-tight">
+              <p className="mt-1">
+                <span className="text-5xl font-black tracking-tight">
                   {formatDistance(target.distanceM)}
-                </span>{" "}
-                away, about {walkingMinutes(target.distanceM)} min walk
-                {target.street ? `, ${target.street}` : ""}
+                </span>
+              </p>
+              <p className={`mt-1 text-sm ${mutedClasses}`}>
+                about {walkingMinutes(target.distanceM)} min walk
+                {target.street ? ` · ${target.street}` : ""}
               </p>
               {mode === "spati" && (
-                <p className="mt-1 text-sm font-medium text-[#362951] dark:text-[#b1ffcf]">
+                <p className={`mt-0.5 text-xs ${mutedClasses}`}>
                   {confidenceLabel(target.openingHours, now)}
                   {target.openingHours ? ` (${target.openingHours})` : ""}
                   {" · "}
@@ -1283,7 +1365,7 @@ export default function App() {
                 </p>
               )}
               {mode !== "spati" && target.openingHours && (
-                <p className="mt-1 text-sm font-medium text-[#362951] dark:text-[#b1ffcf]">
+                <p className={`mt-0.5 text-xs ${mutedClasses}`}>
                   {confidenceLabel(target.openingHours, now)} ({target.openingHours})
                 </p>
               )}
@@ -1350,7 +1432,7 @@ export default function App() {
             position !== null &&
             ((mode === "spati" && data.kind === "loading") ||
               (mode !== "spati" && places?.state === "loading")) && (
-              <div className="mx-auto mt-4 max-w-xs space-y-2" aria-hidden="true">
+              <div className="mx-auto mt-4 min-h-[5.5rem] max-w-xs space-y-2" aria-hidden="true">
                 <span className="skeleton-line block h-5 w-3/4 rounded" />
                 <span className="skeleton-line block h-5 w-1/2 rounded" />
                 <span className="skeleton-line block h-5 w-2/3 rounded" />
@@ -2080,8 +2162,8 @@ export default function App() {
                       <input
                         type="search"
                         placeholder="Search neighbourhoods, umlauts optional"
-                        value={hoodQuery}
-                        onChange={(event) => setHoodQuery(event.target.value)}
+                        value={hoodInput}
+                        onChange={(event) => setHoodInput(event.target.value)}
                         className={`min-h-12 w-full rounded-xl border px-3 ${lateNight ? "border-[#715e8b] bg-[#21192f]" : "border-[#d8c9a8] bg-white dark:border-[#715e8b] dark:bg-[#21192f]"}`}
                       />
                     </label>
