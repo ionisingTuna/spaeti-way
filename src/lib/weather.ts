@@ -1,4 +1,9 @@
 import type { LatLon } from "./geo";
+import {
+  fetchWithTimeout,
+  isFiniteNumber,
+  isRecord,
+} from "./validate";
 
 /**
  * Sun and weather strip from Open-Meteo: free, no key, no account.
@@ -45,15 +50,21 @@ export function parseWeather(
   const current = data?.current;
   if (
     !current ||
-    typeof current.temperature_2m !== "number" ||
-    typeof current.weather_code !== "number"
+    !isFiniteNumber(current.temperature_2m) ||
+    !isFiniteNumber(current.weather_code)
   ) {
     return null;
   }
   const sunsetRaw = data.daily?.sunset?.[0];
+  const sunsetMatch =
+    typeof sunsetRaw === "string"
+      ? sunsetRaw.match(/T(\d{2}):(\d{2})/)
+      : null;
   const sunset =
-    typeof sunsetRaw === "string" && sunsetRaw.includes("T")
-      ? sunsetRaw.slice(11, 16)
+    sunsetMatch &&
+    Number(sunsetMatch[1]) <= 23 &&
+    Number(sunsetMatch[2]) <= 59
+      ? `${sunsetMatch[1]}:${sunsetMatch[2]}`
       : null;
   let rainChancePct: number | null = null;
   const times = data.hourly?.time ?? [];
@@ -61,7 +72,9 @@ export function parseWeather(
   // Rain chance over the next 3 hours from the current hour.
   const currentHour = (current.time ?? "").slice(0, 13);
   const start = Math.max(0, times.findIndex((t) => t.slice(0, 13) >= currentHour));
-  const window = probs.slice(start, start + 3).filter((p) => typeof p === "number");
+  const window = probs
+    .slice(start, start + 3)
+    .filter((p) => isFiniteNumber(p) && p >= 0 && p <= 100);
   if (window.length > 0) rainChancePct = Math.max(...window);
   return {
     tempC: Math.round(current.temperature_2m),
@@ -113,8 +126,32 @@ export function loadWeatherCache(
   try {
     const raw = storage.getItem(CACHE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as WeatherStrip;
-    return typeof parsed.tempC === "number" ? parsed : null;
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      !isRecord(parsed) ||
+      !isFiniteNumber(parsed.tempC) ||
+      !isFiniteNumber(parsed.code) ||
+      !isFiniteNumber(parsed.fetchedAt)
+    ) {
+      return null;
+    }
+    return {
+      tempC: parsed.tempC,
+      code: parsed.code,
+      isDay: parsed.isDay !== false,
+      sunset:
+        typeof parsed.sunset === "string" &&
+        /^\d{2}:\d{2}$/.test(parsed.sunset)
+          ? parsed.sunset
+          : null,
+      rainChancePct:
+        isFiniteNumber(parsed.rainChancePct) &&
+        parsed.rainChancePct >= 0 &&
+        parsed.rainChancePct <= 100
+          ? parsed.rainChancePct
+          : null,
+      fetchedAt: parsed.fetchedAt,
+    };
   } catch {
     return null;
   }
@@ -126,7 +163,7 @@ export async function fetchWeather(
   storage: Pick<Storage, "setItem"> = localStorage,
 ): Promise<WeatherStrip | null> {
   try {
-    const response = await fetchFn(weatherUrl(at));
+    const response = await fetchWithTimeout(fetchFn, weatherUrl(at), {}, 8000);
     if (!response.ok) return null;
     const strip = parseWeather(await response.json());
     if (strip) {
