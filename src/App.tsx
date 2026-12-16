@@ -10,7 +10,6 @@ import {
   LocateFixed,
   MapPin,
   Moon,
-  Navigation,
   RefreshCw,
   Share2,
   Star,
@@ -131,6 +130,11 @@ type LocationState =
   | { kind: "stale"; at: LatLon; savedAt: number }
   | { kind: "manual"; at: LatLon; label: string }
   | { kind: "denied"; message: string };
+
+// Hide the extra compass features for now, keep the
+// code. One clear needle pointing at the nearest Späti. Flip to true to
+// bring back the distance rings, nearby-shop dots and lime target dot.
+const SHOW_COMPASS_EXTRAS = false;
 
 type DataState =
   | { kind: "none" }
@@ -1207,7 +1211,7 @@ export default function App() {
           />
           {/* Distance rings stay as quiet guides, no labels on the
               dial. One clear arrow, one lime target dot, north. */}
-          {RING_DISTANCES_M.map((distance) => (
+          {SHOW_COMPASS_EXTRAS && RING_DISTANCES_M.map((distance) => (
             <div
               key={distance}
               aria-hidden="true"
@@ -1230,7 +1234,7 @@ export default function App() {
           >
             N
           </span>
-          {dialDots.map((dot) => (
+          {SHOW_COMPASS_EXTRAS && dialDots.map((dot) => (
             <span
               key={dot.id}
               title={dot.name}
@@ -1246,7 +1250,7 @@ export default function App() {
               }}
             />
           ))}
-          {targetDot && (
+          {SHOW_COMPASS_EXTRAS && targetDot && (
             <span
               aria-hidden="true"
               className="dial-dot target-dot absolute h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#21192f] bg-[#edfd57] dark:border-[#f9ebd1]"
@@ -1277,14 +1281,21 @@ export default function App() {
             }}
             aria-hidden="true"
           >
-            <Navigation
-              className={`${lateNight ? "h-48 w-48" : "h-40 w-40"} ${
-                pose === "searching"
-                  ? "fill-[#a58fc0] text-[#715e8b] opacity-60"
-                  : "fill-[#ff826d] text-[#21192f]"
-              } drop-shadow`}
-              strokeWidth={1}
-            />
+            <svg
+              viewBox="0 0 240 240"
+              aria-hidden="true"
+              className={`${lateNight ? "h-48 w-48" : "h-40 w-40"} drop-shadow ${
+                pose === "searching" ? "opacity-60" : ""
+              }`}
+            >
+              <path
+                d="M120 34 L152 134 L120 112 L88 134 Z"
+                fill={pose === "searching" ? "#a58fc0" : "#ff826d"}
+                stroke={lateNight ? "#f9ebd1" : "#21192f"}
+                strokeWidth="5"
+                strokeLinejoin="round"
+              />
+            </svg>
           </div>
           <div className="absolute inset-0 flex items-center justify-center">
             <span
@@ -1302,7 +1313,7 @@ export default function App() {
           </div>
         </section>
         <p className={`mt-2 text-center text-xs ${mutedClasses}`}>
-          The lime dot is your target. Rings are 100, 300 and 500 m.
+          The needle points straight at your Späti.
         </p>
         {calibrationHint && heading !== null && (
           <p className="mt-2 rounded-2xl border border-[#ff826d] px-4 py-3 text-center text-sm">
