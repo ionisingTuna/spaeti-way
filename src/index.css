@@ -18,7 +18,8 @@
 
 body {
   margin: 0;
-  background: radial-gradient(#33244825 0.8px, transparent 0.8px) 0 0 / 8px 8px, var(--paper);
+  /* Brynn 2026-12-17: dot texture hidden for now; restore the radial-gradient layer to re-enable. */
+  background: var(--paper);
   color: var(--ink);
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -206,7 +207,7 @@ button:disabled { cursor: default; }
 }
 @media (prefers-color-scheme: dark) {
   :root { color-scheme: dark; }
-  body { color: var(--paper); background: radial-gradient(#f9ebd134 0.8px, transparent 0.8px) 0 0 / 8px 8px, #1b1427; }
+  body { color: var(--paper); background: #1b1427; }
   .brand-mark { background: var(--lime); color: var(--ink); }
   .radar { border-color: var(--line); }
 }
