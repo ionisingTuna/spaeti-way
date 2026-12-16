@@ -40,3 +40,4 @@ self.addEventListener("fetch", (event) => {
     return (await cache.match(isShell ? shell : request)) || fetch(request);
   })());
 });
+
