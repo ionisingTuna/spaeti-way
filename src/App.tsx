@@ -10,7 +10,6 @@ import {
   LocateFixed,
   MapPin,
   Moon,
-  Navigation,
   RefreshCw,
   Share2,
   Star,
@@ -131,6 +130,11 @@ type LocationState =
   | { kind: "stale"; at: LatLon; savedAt: number }
   | { kind: "manual"; at: LatLon; label: string }
   | { kind: "denied"; message: string };
+
+// Brynn 2026-12-16: hide the extra compass features for now, keep the
+// code. One clear needle pointing at the nearest Späti. Flip to true to
+// bring back the distance rings, nearby-shop dots and lime target dot.
+const SHOW_COMPASS_EXTRAS = false;
 
 type DataState =
   | { kind: "none" }
@@ -1070,45 +1074,36 @@ export default function App() {
 
   return (
     <main className={`${shellClasses}${reducedMotion ? " reduce-motion" : ""}`}>
-      <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-5 pb-32 pt-4">
-        <header className="flex items-baseline justify-between">
-          <h1 className="text-2xl font-black tracking-tight">
+      <div className="spaeti-app-shell mx-auto flex min-h-dvh w-full max-w-md flex-col px-5 pb-32 pt-4">
+        <header className="masthead">
+          <span className="flex items-center gap-2 font-black tracking-tight">
+            <span className="brand-mark" aria-hidden="true">✳</span>
             Spaeti Way
-          </h1>
-          <span className={`text-sm ${mutedClasses}`}>{APP_VERSION}</span>
+          </span>
+          <span className="masthead-meta">
+            BERLIN, DE <span>{APP_VERSION}</span>
+          </span>
         </header>
-        <p className={`mt-1 text-sm ${lateNight ? "text-[#d8c9a8]" : "text-[#4a3f5e] dark:text-[#d8c9a8]"}`}>
-          The compass points to your nearest Spati.
-        </p>
+        <div className="spaeti-grid">
+          <section className="kiosk-poster" aria-label="Späti Way poster">
+            <p className="poster-kicker">
+              <span aria-hidden="true" />
+              BERLIN'S CORNER-SHOP COMPASS
+            </p>
+            <h1>
+              SPÄTI
+              <br />
+              OR BUST.
+            </h1>
+            <p>The compass for your nearest Späti.</p>
+            <p className="poster-aside">Your bottle deposit won't spend itself.</p>
+            <div className="poster-stamp" aria-hidden="true">
+              <span>KEIN</span>
+              <b>STRESS.</b>
+            </div>
+          </section>
+          <div>
 
-        {!weather && position !== null && !weatherTried && (
-          <p className="mt-2" aria-label="Weather loading">
-            <span className="skeleton-line block h-4 w-44 rounded" aria-hidden="true" />
-            <span className="sr-only">Weather loading</span>
-          </p>
-        )}
-        {weather && (
-          <p
-            className={`mt-2 flex flex-wrap items-center gap-x-2 text-sm ${mutedClasses} ${
-              pose === "searching" ? "" : "opacity-70"
-            }`}
-            aria-label="Weather"
-          >
-            <span>
-              {weather.tempC}°C, {weatherWords(weather.code).toLowerCase()}
-            </span>
-            {weather.sunset && (
-              <span className="inline-flex items-center gap-1">
-                <Sunset className="h-4 w-4" aria-hidden="true" />
-                Sunset {weather.sunset}
-              </span>
-            )}
-            {weatherSaved && <span>(saved weather, offline)</span>}
-            {weatherSuggestion(weather) && (
-              <span className="w-full">{weatherSuggestion(weather)}</span>
-            )}
-          </p>
-        )}
 
         {updateWorker && (
           <div className="mt-3 flex items-center justify-between gap-3 rounded-2xl border border-[#ff826d] px-4 py-3">
@@ -1174,6 +1169,17 @@ export default function App() {
           ))}
         </nav>
 
+        <section className="radar mt-4" aria-label="Späti radar">
+          <div className="radar-bar">
+            <h2>
+              <span aria-hidden="true">◉</span> Späti Radar
+            </h2>
+            <span className="radar-status">
+              {pose === "arrived" ? "ARRIVED" : pose === "locked" ? "LOCKED" : "STANDBY"}
+            </span>
+          </div>
+          <div className="radar-display">
+          <div>
         <section
           aria-label={
             target
@@ -1181,7 +1187,7 @@ export default function App() {
               : "Compass"
           }
           data-pose={pose}
-          className="dial-stage relative mx-auto mt-5 aspect-square w-full max-w-[340px]"
+          className="dial-stage relative mx-auto mt-2 aspect-square w-full max-w-[300px]"
         >
           <div
             className="dial-3d absolute inset-0"
@@ -1207,7 +1213,7 @@ export default function App() {
           />
           {/* Distance rings stay as quiet guides, no labels on the
               dial. One clear arrow, one lime target dot, north. */}
-          {RING_DISTANCES_M.map((distance) => (
+          {SHOW_COMPASS_EXTRAS && RING_DISTANCES_M.map((distance) => (
             <div
               key={distance}
               aria-hidden="true"
@@ -1222,15 +1228,11 @@ export default function App() {
           ))}
           <span
             aria-hidden="true"
-            className={`absolute left-1/2 top-1/2 text-base font-black ${mutedClasses}`}
-            style={{
-              transform:
-                "translate(-50%, -50%) translateY(-132px)",
-            }}
+            className={`absolute left-1/2 top-[6%] -translate-x-1/2 text-base font-black ${mutedClasses}`}
           >
             N
           </span>
-          {dialDots.map((dot) => (
+          {SHOW_COMPASS_EXTRAS && dialDots.map((dot) => (
             <span
               key={dot.id}
               title={dot.name}
@@ -1246,7 +1248,7 @@ export default function App() {
               }}
             />
           ))}
-          {targetDot && (
+          {SHOW_COMPASS_EXTRAS && targetDot && (
             <span
               aria-hidden="true"
               className="dial-dot target-dot absolute h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#21192f] bg-[#edfd57] dark:border-[#f9ebd1]"
@@ -1277,14 +1279,21 @@ export default function App() {
             }}
             aria-hidden="true"
           >
-            <Navigation
-              className={`${lateNight ? "h-48 w-48" : "h-40 w-40"} ${
-                pose === "searching"
-                  ? "fill-[#a58fc0] text-[#715e8b] opacity-60"
-                  : "fill-[#ff826d] text-[#21192f]"
-              } drop-shadow`}
-              strokeWidth={1}
-            />
+            <svg
+              viewBox="0 0 240 240"
+              aria-hidden="true"
+              className={`${lateNight ? "h-48 w-48" : "h-40 w-40"} drop-shadow ${
+                pose === "searching" ? "opacity-60" : ""
+              }`}
+            >
+              <path
+                d="M120 34 L152 134 L120 112 L88 134 Z"
+                fill={pose === "searching" ? "#a58fc0" : "#ff826d"}
+                stroke={lateNight ? "#f9ebd1" : "#21192f"}
+                strokeWidth="5"
+                strokeLinejoin="round"
+              />
+            </svg>
           </div>
           <div className="absolute inset-0 flex items-center justify-center">
             <span
@@ -1301,17 +1310,11 @@ export default function App() {
           </div>
           </div>
         </section>
-        <p className={`mt-2 text-center text-xs ${mutedClasses}`}>
-          The lime dot is your target. Rings are 100, 300 and 500 m.
+        <p className="mt-1 text-center text-xs font-semibold text-[#f9ebd1]/85">
+          The needle points straight at your Späti.
         </p>
-        {calibrationHint && heading !== null && (
-          <p className="mt-2 rounded-2xl border border-[#ff826d] px-4 py-3 text-center text-sm">
-            The compass heading looks jumpy. Wave the phone in a figure
-            of eight, away from metal and magnets, to calibrate it.
-          </p>
-        )}
-
-        <section aria-live="polite" className="mt-4 text-center">
+          </div>
+        <section aria-live="polite" className="target-panel self-center text-center">
           <p className="mb-2">
             <span
               className={`inline-flex min-h-8 items-center rounded-full px-3 py-1 text-sm font-bold ${
@@ -1352,12 +1355,12 @@ export default function App() {
                   {formatDistance(target.distanceM)}
                 </span>
               </p>
-              <p className={`mt-1 text-sm ${mutedClasses}`}>
+              <p className={`mt-1 text-sm panel-muted`}>
                 about {walkingMinutes(target.distanceM)} min walk
                 {target.street ? ` · ${target.street}` : ""}
               </p>
               {mode === "spati" && (
-                <p className={`mt-0.5 text-xs ${mutedClasses}`}>
+                <p className={`mt-0.5 text-xs panel-muted`}>
                   {confidenceLabel(target.openingHours, now)}
                   {target.openingHours ? ` (${target.openingHours})` : ""}
                   {" · "}
@@ -1365,12 +1368,12 @@ export default function App() {
                 </p>
               )}
               {mode !== "spati" && target.openingHours && (
-                <p className={`mt-0.5 text-xs ${mutedClasses}`}>
+                <p className={`mt-0.5 text-xs panel-muted`}>
                   {confidenceLabel(target.openingHours, now)} ({target.openingHours})
                 </p>
               )}
               {target.pinnedLabel && (
-                <p className={`mt-1 text-sm ${mutedClasses}`}>
+                <p className={`mt-1 text-sm panel-muted`}>
                   {target.pinnedLabel}{" "}
                   <button
                     type="button"
@@ -1387,7 +1390,7 @@ export default function App() {
                 </p>
               )}
               {personal.notes[target.id] && (
-                <p className={`mt-1 text-sm italic ${mutedClasses}`}>
+                <p className={`mt-1 text-sm italic panel-muted`}>
                   Your note: {personal.notes[target.id]}
                 </p>
               )}
@@ -1439,7 +1442,7 @@ export default function App() {
               </div>
             )}
           {heading === null && target && (
-            <p className={`mt-2 text-sm ${mutedClasses}`}>
+            <p className={`mt-2 text-sm panel-muted`}>
               Compass heading unavailable, so the arrow points north-up.
               Hold the phone flat and turn until north on the dial matches
               real north, then follow the arrow.
@@ -1452,6 +1455,46 @@ export default function App() {
             </p>
           )}
         </section>
+          </div>
+        </section>
+
+        {!weather && position !== null && !weatherTried && (
+          <p className="mt-2" aria-label="Weather loading">
+            <span className="skeleton-line block h-4 w-44 rounded" aria-hidden="true" />
+            <span className="sr-only">Weather loading</span>
+          </p>
+        )}
+        {weather && (
+          <p
+            className={`mt-2 flex flex-wrap items-center gap-x-2 text-sm ${mutedClasses} ${
+              pose === "searching" ? "" : "opacity-70"
+            }`}
+            aria-label="Weather"
+          >
+            <span>
+              {weather.tempC}°C, {weatherWords(weather.code).toLowerCase()}
+            </span>
+            {weather.sunset && (
+              <span className="inline-flex items-center gap-1">
+                <Sunset className="h-4 w-4" aria-hidden="true" />
+                Sunset {weather.sunset}
+              </span>
+            )}
+            {weatherSaved && <span>(saved weather, offline)</span>}
+            {weatherSuggestion(weather) && (
+              <span className="w-full">{weatherSuggestion(weather)}</span>
+            )}
+          </p>
+        )}
+          </div>
+        </div>
+        {calibrationHint && heading !== null && (
+          <p className="mt-2 rounded-2xl border border-[#ff826d] px-4 py-3 text-center text-sm">
+            The compass heading looks jumpy. Wave the phone in a figure
+            of eight, away from metal and magnets, to calibrate it.
+          </p>
+        )}
+
 
         {/*
           Principles 13 and 19: the two primary actions live in a
@@ -1511,7 +1554,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => void enableCompass()}
-              className="mt-2 flex min-h-14 w-full items-center justify-center gap-2 rounded-full border-2 border-[#ff826d] px-4 py-3 font-semibold text-[#362951] dark:text-[#b1ffcf]"
+              className={`mt-2 flex min-h-14 w-full items-center justify-center gap-2 rounded-full border-2 border-[#ff826d] px-4 py-3 font-semibold ${lateNight ? "text-[#b1ffcf]" : "text-[#362951] dark:text-[#b1ffcf]"}`}
             >
               <Compass className="h-5 w-5" aria-hidden="true" />
               Enable compass
