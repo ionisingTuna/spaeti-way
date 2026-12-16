@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { formatDistance, smoothHeading, walkingMinutes } from "./geo";
 import { isOpenNow } from "./openingHours";
-import { loadLastLocation, loadPersonal } from "./personal";
+import { loadLastLocation, loadPersonal, savePersonal } from "./personal";
 import { fetchPlaces, loadPlaceCache, parsePlaces, rankPlaces } from "./places";
 import { decodeMeetParam, encodeMeetParam } from "./share";
 import { fetchWithTimeout } from "./validate";
@@ -211,5 +211,117 @@ describe("numeric guards", () => {
     expect(walkingMinutes(Number.NaN)).toBe(1);
     expect(smoothHeading(Number.NaN, 90)).toBe(90);
     expect(smoothHeading(0, 90, 5)).toBe(90);
+  });
+});
+
+describe("valid saved personal data is preserved", () => {
+  it("keeps long notes, names and ids exactly", () => {
+    const longNote = "worth remembering ".repeat(300);
+    const longReportNote = "closed early again ".repeat(200);
+    const longName = `Spaeti ${"with a very long name ".repeat(30)}`;
+    const longId = `node/${"1".repeat(300)}`;
+    const state = loadPersonal(
+      store({
+        "spaeti-way.personal.v1": JSON.stringify({
+          hidden: [
+            {
+              id: longId,
+              name: longName,
+              lat: 52.52,
+              lon: 13.4,
+              note: longReportNote,
+              at: 1,
+            },
+          ],
+          favouriteId: longId,
+          notes: { [longId]: longNote },
+          visits: [],
+          settings: {},
+        }),
+      }),
+    );
+    expect(state.hidden[0].id).toBe(longId);
+    expect(state.hidden[0].name).toBe(longName);
+    expect(state.hidden[0].note).toBe(longReportNote);
+    expect(state.favouriteId).toBe(longId);
+    expect(state.notes[longId]).toBe(longNote);
+  });
+
+  it("keeps collections larger than the old caps, dropping only corrupt entries", () => {
+    const hidden = Array.from({ length: 600 }, (_, i) => ({
+      id: `node/${i}`,
+      name: `Place ${i}`,
+      lat: 52.52,
+      lon: 13.4,
+      note: "",
+      at: i,
+    }));
+    const notes = Object.fromEntries(
+      Array.from({ length: 600 }, (_, i) => [`node/${i}`, `note ${i}`]),
+    );
+    const visits = Array.from({ length: 5001 }, (_, i) => ({
+      id: `node/${i}`,
+      name: `Place ${i}`,
+      neighbourhood: "Mitte",
+      day: "2026-12-15",
+    }));
+    const state = loadPersonal(
+      store({
+        "spaeti-way.personal.v1": JSON.stringify({
+          hidden: [...hidden, { id: "node/bad", name: "Bad", lat: "x", lon: 1 }],
+          favouriteId: null,
+          notes: { ...notes, "node/bad": 7 },
+          visits: [...visits, { id: "node/bad", name: "Bad", day: "nope" }],
+          settings: {},
+        }),
+      }),
+    );
+    expect(state.hidden).toHaveLength(600);
+    expect(Object.keys(state.notes)).toHaveLength(600);
+    expect(state.visits).toHaveLength(5001);
+    expect(state.hidden[599].id).toBe("node/599");
+    expect(state.visits[5000].id).toBe("node/5000");
+  });
+
+  it("a settings save does not lose notes, collections or unknown fields", () => {
+    const longNote = "do not lose me ".repeat(300);
+    const backing: Record<string, string> = {
+      "spaeti-way.personal.v1": JSON.stringify({
+        hidden: [
+          { id: "node/1", name: "Good", lat: 52.52, lon: 13.4, note: longNote, at: 1 },
+        ],
+        favouriteId: "node/1",
+        notes: { "node/1": longNote },
+        visits: [
+          { id: "node/1", name: "Good", neighbourhood: "Mitte", day: "2026-12-15" },
+        ],
+        settings: { vibrate: false, futureSetting: "keep" },
+        futureField: { keep: true },
+      }),
+    };
+    const storage = {
+      getItem: (key: string) => backing[key] ?? null,
+      setItem: (key: string, value: string) => {
+        backing[key] = value;
+      },
+    };
+    const loaded = loadPersonal(storage);
+    savePersonal(
+      { ...loaded, settings: { ...loaded.settings, sound: true } },
+      storage,
+    );
+    const reloaded = loadPersonal(storage);
+    expect(reloaded.settings.sound).toBe(true);
+    expect(reloaded.settings.vibrate).toBe(false);
+    expect(reloaded.notes["node/1"]).toBe(longNote);
+    expect(reloaded.hidden[0].note).toBe(longNote);
+    expect(reloaded.visits).toHaveLength(1);
+    expect(reloaded.favouriteId).toBe("node/1");
+    expect(
+      (reloaded.settings as unknown as Record<string, unknown>).futureSetting,
+    ).toBe("keep");
+    expect(
+      (reloaded as unknown as Record<string, unknown>).futureField,
+    ).toEqual({ keep: true });
   });
 });
