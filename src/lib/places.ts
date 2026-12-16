@@ -1,4 +1,11 @@
 import { bearingDegrees, distanceMeters, type LatLon } from "./geo";
+import {
+  cleanString,
+  fetchWithTimeout,
+  isLatitude,
+  isLongitude,
+  isRecord,
+} from "./validate";
 
 /**
  * Secondary compass targets from OpenStreetMap: parks to sit in
@@ -43,7 +50,7 @@ export function buildPlaceQuery(
   const { lat, lon } = centre;
   const around = `(around:${radiusM},${lat},${lon})`;
   return [
-    "[out:json][timeout:25];",
+    "[out:json][timeout:12];",
     "(",
     `node${filter}${around};`,
     `way${filter}${around};`,
@@ -64,22 +71,41 @@ interface OverpassElement {
   tags?: Record<string, string>;
 }
 
+const MAX_PLACES = 500;
+
+function cleanPlace(value: unknown, kind: PlaceKind): Place | null {
+  if (!isRecord(value)) return null;
+  const id = cleanString(value.id, 100);
+  if (!id || !isLatitude(value.lat) || !isLongitude(value.lon)) return null;
+  return {
+    id,
+    kind,
+    name: cleanString(value.name, 200) ?? KIND_FALLBACK_NAME[kind],
+    lat: value.lat,
+    lon: value.lon,
+    openingHours: cleanString(value.openingHours, 500) ?? undefined,
+  };
+}
+
 export function parsePlaces(payload: unknown, kind: PlaceKind): Place[] {
   const elements = (payload as { elements?: OverpassElement[] })?.elements;
   if (!Array.isArray(elements)) return [];
   const seen = new Set<string>();
   const places: Place[] = [];
   for (const el of elements) {
+    if (places.length >= MAX_PLACES) break;
+    if (!isRecord(el)) continue;
     const lat = el.lat ?? el.center?.lat;
     const lon = el.lon ?? el.center?.lon;
-    if (typeof lat !== "number" || typeof lon !== "number") continue;
+    if (!isLatitude(lat) || !isLongitude(lon)) continue;
+    if (typeof el.type !== "string" || typeof el.id !== "number") continue;
     const id = `${el.type}/${el.id}`;
     if (seen.has(id)) continue;
     seen.add(id);
-    const tags = el.tags ?? {};
+    const tags = isRecord(el.tags) ? el.tags : {};
     const name =
-      tags.name?.trim() ||
-      (kind === "atm" ? tags.operator?.trim() : undefined) ||
+      cleanString(tags.name, 200) ??
+      (kind === "atm" ? cleanString(tags.operator, 200) : null) ??
       KIND_FALLBACK_NAME[kind];
     places.push({
       id,
@@ -87,14 +113,16 @@ export function parsePlaces(payload: unknown, kind: PlaceKind): Place[] {
       name,
       lat,
       lon,
-      openingHours: tags.opening_hours,
+      openingHours: cleanString(tags.opening_hours, 500) ?? undefined,
     });
   }
   return places;
 }
 
 export function rankPlaces(places: Place[], from: LatLon): RankedPlace[] {
+  if (!isLatitude(from.lat) || !isLongitude(from.lon)) return [];
   return places
+    .filter((place) => isLatitude(place.lat) && isLongitude(place.lon))
     .map((place) => ({
       ...place,
       distanceM: distanceMeters(from, place),
@@ -119,8 +147,13 @@ export function loadPlaceCache(
   try {
     const raw = storage.getItem(cacheKey(kind, centre));
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { places?: Place[] };
-    return Array.isArray(parsed.places) ? parsed.places : null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed) || !Array.isArray(parsed.places)) return null;
+    const places = parsed.places
+      .slice(0, MAX_PLACES)
+      .map((place) => cleanPlace(place, kind))
+      .filter((place): place is Place => place !== null);
+    return places.length > 0 ? places : null;
   } catch {
     return null;
   }
@@ -137,11 +170,16 @@ export async function fetchPlaces(
   let lastError: unknown = null;
   for (const endpoint of ENDPOINTS) {
     try {
-      const response = await fetchFn(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: `data=${encodeURIComponent(query)}`,
-      });
+      const response = await fetchWithTimeout(
+        fetchFn,
+        endpoint,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: `data=${encodeURIComponent(query)}`,
+        },
+        15000,
+      );
       if (!response.ok) throw new Error(`Overpass answered ${response.status}`);
       const places = parsePlaces(await response.json(), kind);
       try {

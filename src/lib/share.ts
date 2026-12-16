@@ -72,7 +72,12 @@ export function decodeTargetParam(raw: string | null): SharedTarget | null {
       return value.replace(/\+/g, " ").trim() || undefined;
     }
   };
-  return { lat, lon, name: clean(rest[0]) ?? "Shared Spati", id: clean(rest[1]) };
+  return {
+    lat,
+    lon,
+    name: (clean(rest[0]) ?? "Shared Spati").slice(0, 200),
+    id: clean(rest[1])?.slice(0, 100),
+  };
 }
 
 export interface ShareParams {
@@ -186,7 +191,11 @@ export function decodeMeetParam(
       t?: unknown;
       e?: unknown;
     };
-    if (!Array.isArray(parsed.s) || typeof parsed.e !== "number") {
+    if (
+      !Array.isArray(parsed.s) ||
+      typeof parsed.e !== "number" ||
+      !Number.isFinite(parsed.e)
+    ) {
       return { kind: "invalid" };
     }
     const [lat, lon] = parsed.s as number[];
@@ -202,12 +211,23 @@ export function decodeMeetParam(
         string,
         string | null,
       ];
-      if (Number.isFinite(tLat) && Number.isFinite(tLon)) {
+      if (
+        Number.isFinite(tLat) &&
+        Number.isFinite(tLon) &&
+        Math.abs(tLat) <= 90 &&
+        Math.abs(tLon) <= 180
+      ) {
         target = {
           lat: tLat,
           lon: tLon,
-          name: typeof tName === "string" && tName ? tName : "Spati",
-          id: typeof tId === "string" ? tId : undefined,
+          name:
+            typeof tName === "string" && tName.trim()
+              ? tName.trim().slice(0, 200)
+              : "Spati",
+          id:
+            typeof tId === "string" && tId.trim()
+              ? tId.trim().slice(0, 100)
+              : undefined,
         };
       }
     }

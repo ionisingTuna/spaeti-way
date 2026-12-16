@@ -75,13 +75,14 @@ export function directionHint(relativeDeg: number): string {
 }
 
 export function formatDistance(meters: number): string {
-  if (!Number.isFinite(meters)) return "unknown distance";
+  if (!Number.isFinite(meters) || meters < 0) return "unknown distance";
   if (meters < 950) return `${Math.round(meters / 10) * 10} m`;
   return `${(meters / 1000).toFixed(1)} km`;
 }
 
 /** Rough walking time at 5 km/h, minimum 1 minute. */
 export function walkingMinutes(meters: number): number {
+  if (!Number.isFinite(meters) || meters <= 0) return 1;
   return Math.max(1, Math.round(meters / (5000 / 60)));
 }
 
@@ -95,7 +96,10 @@ export function smoothHeading(
   weight = 0.25,
 ): number {
   const target = normalizeHeading(next);
-  if (previous === null) return target;
+  if (previous === null || !Number.isFinite(previous)) return target;
+  const safeWeight = Number.isFinite(weight)
+    ? Math.min(1, Math.max(0, weight))
+    : 0.25;
   const turn = signedTurn(previous, target);
-  return normalizeHeading(previous + turn * weight);
+  return normalizeHeading(previous + turn * safeWeight);
 }
