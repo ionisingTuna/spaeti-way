@@ -1040,7 +1040,7 @@ export default function App() {
     if (mode !== "spati") return [];
     return ranked
       .filter((spati) => spati.id !== target?.id)
-      .slice(0, 14)
+      .slice(0, 6)
       .map((spati) => ({
         id: spati.id,
         name: spati.name,
@@ -1175,7 +1175,11 @@ export default function App() {
         </nav>
 
         <section
-          aria-label="Compass"
+          aria-label={
+            target
+              ? `Compass pointing to ${target.name}, ${formatDistance(target.distanceM)} away`
+              : "Compass"
+          }
           data-pose={pose}
           className="dial-stage relative mx-auto mt-5 aspect-square w-full max-w-[340px]"
         >
@@ -1201,42 +1205,37 @@ export default function App() {
                 : "border-[#21192f]/80 bg-white/60 dark:border-[#f9ebd1]/70 dark:bg-[#21192f]"
             }`}
           />
+          {/* Distance rings stay as quiet guides, no labels on the
+              dial. One clear arrow, one lime target dot, north. */}
           {RING_DISTANCES_M.map((distance) => (
-            <div key={distance} aria-hidden="true">
-              <div
-                className={`absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-dashed ${
-                  lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"
-                }`}
-                style={{
-                  width: `${ringFraction(distance) * 100}%`,
-                  height: `${ringFraction(distance) * 100}%`,
-                }}
-              />
-              <span
-                className={`absolute left-1/2 -translate-x-1/2 text-[10px] font-medium ${mutedClasses}`}
-                style={{ top: `${50 - ringFraction(distance) * 50 + 1}%` }}
-              >
-                {distance} m
-              </span>
-            </div>
-          ))}
-          {["N", "E", "S", "W"].map((label, i) => (
-            <span
-              key={label}
-              className={`absolute left-1/2 top-1/2 text-sm font-bold ${mutedClasses}`}
+            <div
+              key={distance}
+              aria-hidden="true"
+              className={`absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-dashed opacity-60 ${
+                lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"
+              }`}
               style={{
-                transform: `translate(-50%, -50%) rotate(${i * 90}deg) translateY(-132px) rotate(${-i * 90}deg)`,
+                width: `${ringFraction(distance) * 100}%`,
+                height: `${ringFraction(distance) * 100}%`,
               }}
-            >
-              {label}
-            </span>
+            />
           ))}
+          <span
+            aria-hidden="true"
+            className={`absolute left-1/2 top-1/2 text-base font-black ${mutedClasses}`}
+            style={{
+              transform:
+                "translate(-50%, -50%) translateY(-132px)",
+            }}
+          >
+            N
+          </span>
           {dialDots.map((dot) => (
             <span
               key={dot.id}
               title={dot.name}
               aria-hidden="true"
-              className={`dial-dot absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full ${
+              className={`dial-dot absolute h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full opacity-50 ${
                 dot.point.clamped
                   ? "bg-[#a58fc0]/60 dark:bg-[#715e8b]/60"
                   : "bg-[#715e8b] dark:bg-[#d8c9a8]"
@@ -1279,7 +1278,7 @@ export default function App() {
             aria-hidden="true"
           >
             <Navigation
-              className={`${lateNight ? "h-44 w-44" : "h-36 w-36"} ${
+              className={`${lateNight ? "h-48 w-48" : "h-40 w-40"} ${
                 pose === "searching"
                   ? "fill-[#a58fc0] text-[#715e8b] opacity-60"
                   : "fill-[#ff826d] text-[#21192f]"
@@ -1289,7 +1288,7 @@ export default function App() {
           </div>
           <div className="absolute inset-0 flex items-center justify-center">
             <span
-              className={`centre-badge flex h-12 w-12 items-center justify-center rounded-full ${
+              className={`centre-badge flex h-10 w-10 items-center justify-center rounded-full ${
                 pose === "arrived"
                   ? "scale-110 bg-[#b1ffcf] text-[#21192f]"
                   : lateNight
@@ -1297,14 +1296,13 @@ export default function App() {
                     : "bg-[#21192f] text-[#f9ebd1] dark:bg-[#f9ebd1] dark:text-[#21192f]"
               }`}
             >
-              <Store className="h-6 w-6" aria-hidden="true" />
+              <Store className="h-5 w-5" aria-hidden="true" />
             </span>
           </div>
           </div>
         </section>
         <p className={`mt-2 text-center text-xs ${mutedClasses}`}>
-          Rings at 100, 300 and 500 m. Dots are other Spatis, the lime
-          dot is your target.
+          The lime dot is your target. Rings are 100, 300 and 500 m.
         </p>
         {calibrationHint && heading !== null && (
           <p className="mt-2 rounded-2xl border border-[#ff826d] px-4 py-3 text-center text-sm">
@@ -1335,12 +1333,12 @@ export default function App() {
           </p>
           {target ? (
             <>
-              <p className="text-lg font-semibold">
+              <p className="text-base font-semibold">
                 {relativeDeg !== null
                   ? directionHint(relativeDeg)
                   : `Head ${cardinalDirection(target.bearingDeg)}`}
               </p>
-              <p className="text-3xl font-black tracking-tight">
+              <p className="text-4xl font-black leading-tight tracking-tight">
                 {target.name}
                 {isFavourite && (
                   <Star
@@ -1349,15 +1347,17 @@ export default function App() {
                   />
                 )}
               </p>
-              <p className={`mt-1 ${lateNight ? "text-[#d8c9a8]" : "text-[#4a3f5e] dark:text-[#d8c9a8]"}`}>
-                <span className="text-4xl font-black tracking-tight">
+              <p className="mt-1">
+                <span className="text-5xl font-black tracking-tight">
                   {formatDistance(target.distanceM)}
-                </span>{" "}
-                away, about {walkingMinutes(target.distanceM)} min walk
-                {target.street ? `, ${target.street}` : ""}
+                </span>
+              </p>
+              <p className={`mt-1 text-sm ${mutedClasses}`}>
+                about {walkingMinutes(target.distanceM)} min walk
+                {target.street ? ` · ${target.street}` : ""}
               </p>
               {mode === "spati" && (
-                <p className="mt-1 text-sm font-medium text-[#362951] dark:text-[#b1ffcf]">
+                <p className={`mt-0.5 text-xs ${mutedClasses}`}>
                   {confidenceLabel(target.openingHours, now)}
                   {target.openingHours ? ` (${target.openingHours})` : ""}
                   {" · "}
@@ -1365,7 +1365,7 @@ export default function App() {
                 </p>
               )}
               {mode !== "spati" && target.openingHours && (
-                <p className="mt-1 text-sm font-medium text-[#362951] dark:text-[#b1ffcf]">
+                <p className={`mt-0.5 text-xs ${mutedClasses}`}>
                   {confidenceLabel(target.openingHours, now)} ({target.openingHours})
                 </p>
               )}
