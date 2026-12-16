@@ -18,7 +18,8 @@
 
 body {
   margin: 0;
-  background: radial-gradient(#33244825 0.8px, transparent 0.8px) 0 0 / 8px 8px, var(--paper);
+  /* Dot texture hidden for now; restore the radial-gradient layer to re-enable. */
+  background: var(--paper);
   color: var(--ink);
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -166,6 +167,14 @@ button:disabled { cursor: default; }
   .alternatives button:not([aria-pressed="true"]):hover { background: var(--paper); }
 }
 @media (max-width: 649px) {
+  .kiosk-poster { padding: 12px 14px; }
+  .kiosk-poster h1 { font-size: clamp(1.75rem, 9.5vw, 2.5rem); margin: 8px 0 6px; max-width: calc(100% - 70px); }
+  .kiosk-poster .poster-aside { display: none; }
+  .poster-stamp { top: 30px; right: 12px; width: 56px; }
+  .dial-stage { max-width: 200px !important; }
+  .radar-display { padding: 8px 12px 10px; }
+  .target-panel .text-5xl { font-size: 2.1rem; }
+  .target-panel .text-base { font-size: .92rem; }
   .is-navigating .kiosk-poster { padding-block: 10px 12px; }
   .is-navigating .kiosk-poster h1 { font-size: clamp(1.55rem, 7.5vw, 2.3rem); line-height: 1; margin-block: 6px 0; max-width: calc(100% - 47px); }
   .is-navigating .kiosk-poster h1 br { display: none; }
@@ -187,17 +196,18 @@ button:disabled { cursor: default; }
   .brand { font-size: 1.25rem; }
   .spaeti-grid { grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 20px; }
   .kiosk-poster { display: flex; flex-direction: column; justify-content: center; align-self: start; min-height: 330px; }
-  .kiosk-poster h1 { margin-block: 24px 17px; font-size: clamp(3rem, 21cqi, 6rem); }
+  .kiosk-poster h1 { margin-block: 24px 17px; font-size: clamp(3rem, 21cqi, 6rem); max-width: calc(100% - 84px); }
   .kiosk-poster p { font-size: 1.02rem; }
   .poster-aside { font-size: .9rem; }
-  .poster-stamp { right: 22px; top: 55px; }
+  .poster-stamp { right: 26px; top: 40px; }
+  .poster-kicker { padding-right: 96px; }
   .radar-display { grid-template-columns: minmax(134px, .95fr) minmax(0, 1.05fr); }
   .radar-controls { padding-bottom: 15px; }
   .alternatives { grid-column: 2; }
 }
 @media (prefers-color-scheme: dark) {
   :root { color-scheme: dark; }
-  body { color: var(--paper); background: radial-gradient(#f9ebd134 0.8px, transparent 0.8px) 0 0 / 8px 8px, #1b1427; }
+  body { color: var(--paper); background: #1b1427; }
   .brand-mark { background: var(--lime); color: var(--ink); }
   .radar { border-color: var(--line); }
 }
@@ -282,3 +292,8 @@ button:active:not(:disabled) { transform: scale(0.98); }
   transition: none !important;
   scroll-behavior: auto !important;
 }
+
+/* Redesign: app shell widens on desktop; radar target panel text */
+@media (min-width: 880px) { .spaeti-app-shell { max-width: 56rem; } }
+.target-panel { color: var(--paper); }
+.target-panel .panel-muted { color: #d8c9a8; }
