@@ -1,7 +1,7 @@
 {
   "name": "spaeti-way",
   "private": true,
-  "version": "0.3.1",
+  "version": "0.3.2",
   "type": "module",
   "description": "A compass that points to the nearest Spaeti in Berlin.",
   "scripts": {
