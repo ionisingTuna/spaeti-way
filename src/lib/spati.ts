@@ -251,3 +251,4 @@ export function filterCard(
   if (!cardOnly) return ranked;
   return ranked.filter((spati) => spati.card === "yes");
 }
+
