@@ -111,7 +111,6 @@ describe("cache", () => {
   });
 });
 
-
 describe("live shop data", () => {
   it("tries a Berlin service first and skips an XHTML error even with status 200", async () => {
     const fetcher = vi.fn<typeof fetch>()
