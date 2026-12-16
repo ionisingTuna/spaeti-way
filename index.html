@@ -8,10 +8,73 @@
     <meta name="description" content="A compass that points to the nearest Spaeti in Berlin." />
     <meta name="theme-color" content="#101418" />
     <link rel="manifest" href="/manifest.webmanifest" />
+    <!-- Warm up the data endpoints while the app loads, so the first
+         search and weather fetch skip DNS and TLS setup. -->
+    <link rel="preconnect" href="https://overpass-api.de" crossorigin />
+    <link rel="preconnect" href="https://api.open-meteo.com" crossorigin />
+    <link rel="dns-prefetch" href="https://overpass.kumi.systems" />
     <link rel="apple-touch-icon" href="/icon.svg" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <style>
+      /* Locked app shell: the page itself never scrolls, pans or
+         rubber-bands on mobile. Only the inner content column
+         scrolls, vertically, inside the fixed dvh shell. Kept in
+         index.html so it applies before first paint and stays out
+         of the poster/search/offline branch files. */
+      html,
+      body,
+      #root {
+        height: 100%;
+      }
+      html,
+      body {
+        overflow: hidden;
+        overscroll-behavior: none;
+      }
+      body {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+      }
+      #root {
+        height: 100dvh;
+        overflow: hidden;
+      }
+      main {
+        height: 100dvh;
+        max-height: 100dvh;
+        overflow: hidden;
+        overscroll-behavior: none;
+      }
+      main > div {
+        height: 100%;
+        overflow-x: hidden;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
+        touch-action: pan-y pinch-zoom;
+      }
+      img,
+      svg,
+      video {
+        max-width: 100%;
+      }
+      /* Instant tap feedback: no grey flash, no double-tap zoom
+         delay on controls. Pinch zoom stays available. */
+      body {
+        -webkit-tap-highlight-color: transparent;
+      }
+      button,
+      a,
+      input,
+      select,
+      textarea,
+      label {
+        touch-action: manipulation;
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>
