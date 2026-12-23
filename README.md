@@ -3,7 +3,13 @@
 A compass that points to the nearest Spati in Berlin. One job, done
 plainly: open it, allow location, follow the arrow.
 
-Version v0.3.0, shown at the top of the app.
+Version v0.3.4, shown at the top of the app.
+
+## Screenshots
+
+![Späti Way v0.3.4 on a phone, with the compass locked on a Berlin corner shop 130 metres away](./compass-example.png)
+
+A phone-sized preview from v0.3.4 using an example location near Alexanderplatz.
 
 ## What it does
 
