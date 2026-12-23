@@ -143,3 +143,26 @@ HTTPS URL (for example after importing into Lovable and publishing),
 or `npm run dev -- --host` on the same Wi-Fi for the manual
 neighbourhood picker. Note plain HTTP on a LAN address will block
 location and compass in most mobile browsers.
+
+## Code architecture
+
+```mermaid
+flowchart TD
+    Device["Browser location and orientation"] --> App["App.tsx: compass and place picker"]
+    App --> Logic["src/lib: distance, heading and opening confidence"]
+    Map["OpenStreetMap via Overpass"] --> App
+    Pack["Bundled Berlin place data"] --> App
+    Weather["Open-Meteo weather"] --> App
+    App <--> Local["On-device notes, history and settings"]
+```
+
+## Local setup
+
+```mermaid
+flowchart TD
+    Repo["Clone; install Node.js and npm"] --> Install["npm install"]
+    Install --> Vite["npm run dev"]
+    Vite --> Browser["Open the Vite dev URL"]
+    Browser --> Phone["Use an HTTPS preview to test phone sensors"]
+    Install --> Check["Optional: npm run check"]
+```
