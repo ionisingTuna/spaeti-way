@@ -1,6 +1,8 @@
 # Spaeti Way
 
-[Watch the 8 second promo](promo/promo.mp4)
+https://github.com/user-attachments/assets/cd55eeba-8a0c-497c-aea8-ec404f36f5a7
+
+[Open the MP4](promo/promo.mp4)
 
 A compass that points to the nearest Spati in Berlin. One job, done
 plainly: open it, allow location, follow the arrow.
