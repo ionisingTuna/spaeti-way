@@ -132,7 +132,7 @@ is the point of them; they expire after 2 hours.
 Built with Vite, React, TypeScript and Tailwind CSS. To run it locally:
 
 ```sh
-npm install
+npm ci
 npm run dev
 npm run check
 ```
@@ -168,7 +168,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    Repo["Clone; install Node.js and npm"] --> Install["npm install"]
+    Repo["Clone; install Node.js and npm"] --> Install["npm ci"]
     Install --> Vite["npm run dev"]
     Vite --> Browser["Open the Vite dev URL"]
     Browser --> Phone["Use an HTTPS preview to test phone sensors"]
