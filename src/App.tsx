@@ -272,6 +272,7 @@ export default function App() {
   const reducedMotionRef = useRef(false);
   const headingSamplesRef = useRef<number[]>([]);
   const watchRef = useRef<number | null>(null);
+  const shopLookupRef = useRef(0);
   const facingRef = useRef(false);
   const nearCuedRef = useRef<string | null>(null);
   const audioRef = useRef<AudioContext | null>(null);
@@ -448,18 +449,22 @@ export default function App() {
 
   const refreshData = useCallback(
     async (centre: LatLon) => {
+      const lookup = ++shopLookupRef.current;
       setRefreshing(true);
       setData((prev) => (prev.kind === "ready" ? prev : { kind: "loading" }));
       try {
         let spatis = await fetchSpatis(centre, 2000);
+        if (lookup !== shopLookupRef.current) return;
         let radius = 2000;
         if (spatis.length === 0) {
           radius = 6000;
           spatis = await fetchSpatis(centre, radius);
         }
+        if (lookup !== shopLookupRef.current) return;
         saveCache(centre, radius, spatis);
         setData({ kind: "ready", spatis, source: "live", fetchedAt: Date.now() });
       } catch (error) {
+        if (lookup !== shopLookupRef.current) return;
         setData((prev) =>
           prev.kind === "ready"
             ? prev
@@ -472,7 +477,7 @@ export default function App() {
               },
         );
       } finally {
-        setRefreshing(false);
+        if (lookup === shopLookupRef.current) setRefreshing(false);
       }
     },
     [],
