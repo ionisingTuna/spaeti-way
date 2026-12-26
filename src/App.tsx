@@ -229,6 +229,7 @@ export default function App() {
     list: RankedPlace[];
     state: "loading" | "ready" | "error";
   } | null>(null);
+  const [placesRefresh, setPlacesRefresh] = useState(0);
   const [parkLookup, setParkLookup] = useState<ParkLookup | null>(null);
   const [override, setOverride] = useState<OverrideTarget | null>(null);
   const [meet, setMeet] = useState<MeetState | null>(null);
@@ -454,6 +455,7 @@ export default function App() {
   const lookupState = mode === "spati"
     ? data.kind
     : places?.kind === mode ? places.state : undefined;
+  const activeRefreshing = mode === "spati" ? refreshing : lookupState === "loading";
   const radarStatus = pose === "arrived"
     ? { header: "ARRIVED", badge: "You are basically there" }
     : pose === "locked"
@@ -782,11 +784,7 @@ export default function App() {
     if (mode === "spati" || !position) return;
     const kind = mode;
     const cached = loadPlaceCache(kind, position);
-    if (cached) {
-      setPlaces({ kind, list: rankPlaces(cached, position), state: "ready" });
-    } else {
-      setPlaces({ kind, list: [], state: "loading" });
-    }
+    setPlaces({ kind, list: cached ? rankPlaces(cached, position) : [], state: "loading" });
     let cancelled = false;
     fetchPlaces(kind, position, 1500)
       .then(async (found) => {
@@ -799,7 +797,7 @@ export default function App() {
         if (!cancelled) {
           setPlaces((prev) =>
             prev?.kind === kind && prev.list.length > 0
-              ? prev
+              ? { ...prev, state: "ready" }
               : { kind, list: [], state: "error" },
           );
         }
@@ -807,9 +805,9 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-    // Refetch on mode change and first position, not every GPS tick.
+    // Refetch on mode change, explicit refresh, or first position, not every GPS tick.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, position === null]);
+  }, [mode, position === null, placesRefresh]);
 
   // Vibration cues: facing the target, and arriving within 50 m.
   useEffect(() => {
@@ -1557,22 +1555,23 @@ export default function App() {
             </button>
             <button
               type="button"
-              aria-busy={refreshing}
+              aria-busy={activeRefreshing}
               onClick={() => {
                 if (!position) return;
                 recordUse("refresh");
-                void refreshData(position);
+                if (mode === "spati") void refreshData(position);
+                else setPlacesRefresh((previous) => previous + 1);
               }}
-              disabled={!position || data.kind === "loading"}
+              disabled={!position || (mode === "spati" ? data.kind === "loading" : activeRefreshing)}
               className={`flex min-h-14 flex-1 items-center justify-center gap-2 rounded-full border-2 px-4 py-3 font-semibold disabled:opacity-40 ${
                 lateNight ? "border-[#f9ebd1]" : "border-[#21192f] dark:border-[#f9ebd1]"
               }`}
             >
               <RefreshCw
-                className={`h-5 w-5 ${refreshing ? "spin-slow" : ""}`}
+                className={`h-5 w-5 ${activeRefreshing ? "spin-slow" : ""}`}
                 aria-hidden="true"
               />
-              {refreshing ? "Refreshing" : "Refresh"}
+              {activeRefreshing ? "Refreshing" : "Refresh"}
             </button>
           </div>
         </section>
