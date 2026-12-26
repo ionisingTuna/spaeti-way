@@ -51,6 +51,7 @@ import {
   fetchPlaces,
   loadPlaceCache,
   rankPlaces,
+  type Place,
   type PlaceKind,
   type RankedPlace,
 } from "./lib/places";
@@ -227,7 +228,7 @@ export default function App() {
   const [places, setPlaces] = useState<{
     kind: PlaceKind;
     origin: string;
-    list: RankedPlace[];
+    list: Place[];
     state: "loading" | "ready" | "error";
   } | null>(null);
   const [placesRefresh, setPlacesRefresh] = useState(0);
@@ -409,6 +410,11 @@ export default function App() {
     : location.kind;
   const activePlaces = places?.kind === mode && places.origin === secondaryOrigin ? places : null;
 
+  const rankedPlaces = useMemo(
+    () => position && activePlaces ? rankPlaces(activePlaces.list, position) : [],
+    [position, activePlaces],
+  );
+
   const hiddenIds = useMemo(
     () => new Set(personal.hidden.map((report) => report.id)),
     [personal.hidden],
@@ -424,8 +430,7 @@ export default function App() {
   const target: TargetView | null = useMemo(() => {
     if (!position) return null;
     if (mode !== "spati") {
-      const list = activePlaces?.list ?? [];
-      const picked = list.find((place) => place.id === selectedId) ?? list[0];
+      const picked = rankedPlaces.find((place) => place.id === selectedId) ?? rankedPlaces[0];
       return picked ? { ...picked } : null;
     }
     if (override) {
@@ -437,7 +442,7 @@ export default function App() {
     }
     const picked = ranked.find((spati) => spati.id === selectedId) ?? ranked[0];
     return picked ? { ...picked } : null;
-  }, [position, mode, activePlaces, selectedId, override, ranked]);
+  }, [position, mode, rankedPlaces, selectedId, override, ranked]);
 
   const parkOrigin = mode === "spati" && target
     ? JSON.stringify([target.id, target.lat, target.lon])
@@ -790,13 +795,13 @@ export default function App() {
     if (mode === "spati" || !position) return;
     const kind = mode;
     const cached = loadPlaceCache(kind, position);
-    setPlaces({ kind, origin: secondaryOrigin, list: cached ? rankPlaces(cached, position) : [], state: "loading" });
+    setPlaces({ kind, origin: secondaryOrigin, list: cached ?? [], state: "loading" });
     let cancelled = false;
     fetchPlaces(kind, position, 1500)
       .then(async (found) => {
         const list = found.length > 0 ? found : await fetchPlaces(kind, position, 4000);
         if (!cancelled) {
-          setPlaces({ kind, origin: secondaryOrigin, list: rankPlaces(list, position), state: "ready" });
+          setPlaces({ kind, origin: secondaryOrigin, list, state: "ready" });
         }
       })
       .catch(() => {
@@ -1714,13 +1719,13 @@ export default function App() {
           </section>
         )}
 
-        {activePlaces && activePlaces.list.length > 1 && (
+        {rankedPlaces.length > 1 && (
           <section aria-label="Next nearest" className="mt-6">
             <h2 className={`text-sm font-bold uppercase tracking-wide ${mutedClasses}`}>
               Next nearest
             </h2>
             <ul className={`mt-2 divide-y rounded-2xl border ${cardClasses} ${lateNight ? "divide-[#362951]" : "divide-[#e5d9bd] dark:divide-[#362951]"}`}>
-              {activePlaces.list.slice(0, 5).map((place) => (
+              {rankedPlaces.slice(0, 5).map((place) => (
                 <li key={place.id}>
                   <button
                     type="button"
