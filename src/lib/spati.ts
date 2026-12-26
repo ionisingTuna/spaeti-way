@@ -135,16 +135,21 @@ export async function fetchSpatis(
   const query = buildOverpassQuery(centre, radiusM);
   let lastError: unknown = null;
   for (const endpoint of ENDPOINTS) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
     try {
       const response = await fetchFn(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: `data=${encodeURIComponent(query)}`,
+        signal: controller.signal,
       });
       if (!response.ok) throw new Error(`Overpass answered ${response.status}`);
       return parseOverpass(await response.json());
     } catch (error) {
       lastError = error;
+    } finally {
+      clearTimeout(timer);
     }
   }
   throw lastError instanceof Error

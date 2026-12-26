@@ -1,6 +1,7 @@
 import {
   buildOverpassQuery,
   filterOpenNow,
+  fetchSpatis,
   loadCache,
   parseOverpass,
   rankSpatis,
@@ -53,6 +54,27 @@ describe("rankSpatis", () => {
 });
 
 describe("Overpass", () => {
+  it("falls back when a response body stalls", async () => {
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | null | undefined;
+      const fetchMock = vi.fn<typeof fetch>()
+        .mockImplementationOnce(async (_url, init) => {
+          signal = init?.signal;
+          return { ok: true, json: () => new Promise((_resolve, reject) => {
+            signal?.addEventListener("abort", () => reject(signal?.reason), { once: true });
+          }) } as Response;
+        })
+        .mockResolvedValueOnce(Response.json({ elements: [] }));
+      const result = fetchSpatis(ALEX, 2000, fetchMock);
+      await vi.advanceTimersByTimeAsync(10000);
+      await expect(result).resolves.toEqual([]);
+      expect(signal?.aborted).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("query asks for convenience and kiosk around the centre", () => {
     const query = buildOverpassQuery(ALEX, 2000);
     expect(query).toContain("convenience|kiosk");
