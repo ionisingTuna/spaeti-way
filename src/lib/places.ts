@@ -1,7 +1,6 @@
 import { bearingDegrees, distanceMeters, type LatLon } from "./geo";
 import {
   cleanString,
-  fetchWithTimeout,
   isLatitude,
   isLongitude,
   isRecord,
@@ -169,17 +168,16 @@ export async function fetchPlaces(
   const query = buildPlaceQuery(kind, centre, radiusM);
   let lastError: unknown = null;
   for (const endpoint of ENDPOINTS) {
+    const controller = new AbortController();
+    // Keep the deadline active while consuming the response body.
+    const timer = setTimeout(() => controller.abort(), 15000);
     try {
-      const response = await fetchWithTimeout(
-        fetchFn,
-        endpoint,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: `data=${encodeURIComponent(query)}`,
-        },
-        15000,
-      );
+      const response = await fetchFn(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: `data=${encodeURIComponent(query)}`,
+        signal: controller.signal,
+      });
       if (!response.ok) throw new Error(`Overpass answered ${response.status}`);
       const places = parsePlaces(await response.json(), kind);
       try {
@@ -193,6 +191,8 @@ export async function fetchPlaces(
       return places;
     } catch (error) {
       lastError = error;
+    } finally {
+      clearTimeout(timer);
     }
   }
   throw lastError instanceof Error
