@@ -1012,14 +1012,14 @@ export default function App() {
           await navigator.share({ title, url });
           return;
         }
-        throw new Error("no share sheet");
+      } catch (error) {
+        if (error instanceof DOMException && error.name === "AbortError") return;
+      }
+      try {
+        await navigator.clipboard.writeText(url);
+        showToast(copiedMessage);
       } catch {
-        try {
-          await navigator.clipboard.writeText(url);
-          showToast(copiedMessage);
-        } catch {
-          showToast(url);
-        }
+        showToast(url);
       }
     },
     [showToast],
