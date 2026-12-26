@@ -226,6 +226,7 @@ export default function App() {
   const [mode, setMode] = useState<Mode>("spati");
   const [places, setPlaces] = useState<{
     kind: PlaceKind;
+    origin: string;
     list: RankedPlace[];
     state: "loading" | "ready" | "error";
   } | null>(null);
@@ -403,6 +404,11 @@ export default function App() {
       ? location.at
       : null;
 
+  const secondaryOrigin = location.kind === "manual"
+    ? `manual:${location.at.lat},${location.at.lon}`
+    : location.kind;
+  const activePlaces = places?.kind === mode && places.origin === secondaryOrigin ? places : null;
+
   const hiddenIds = useMemo(
     () => new Set(personal.hidden.map((report) => report.id)),
     [personal.hidden],
@@ -418,7 +424,7 @@ export default function App() {
   const target: TargetView | null = useMemo(() => {
     if (!position) return null;
     if (mode !== "spati") {
-      const list = places?.kind === mode ? places.list : [];
+      const list = activePlaces?.list ?? [];
       const picked = list.find((place) => place.id === selectedId) ?? list[0];
       return picked ? { ...picked } : null;
     }
@@ -431,7 +437,7 @@ export default function App() {
     }
     const picked = ranked.find((spati) => spati.id === selectedId) ?? ranked[0];
     return picked ? { ...picked } : null;
-  }, [position, mode, places, selectedId, override, ranked]);
+  }, [position, mode, activePlaces, selectedId, override, ranked]);
 
   const parkOrigin = mode === "spati" && target
     ? JSON.stringify([target.id, target.lat, target.lon])
@@ -454,7 +460,7 @@ export default function App() {
   });
   const lookupState = mode === "spati"
     ? data.kind
-    : places?.kind === mode ? places.state : undefined;
+    : activePlaces?.state;
   const activeRefreshing = mode === "spati" ? refreshing : lookupState === "loading";
   const radarStatus = pose === "arrived"
     ? { header: "ARRIVED", badge: "You are basically there" }
@@ -784,30 +790,31 @@ export default function App() {
     if (mode === "spati" || !position) return;
     const kind = mode;
     const cached = loadPlaceCache(kind, position);
-    setPlaces({ kind, list: cached ? rankPlaces(cached, position) : [], state: "loading" });
+    setPlaces({ kind, origin: secondaryOrigin, list: cached ? rankPlaces(cached, position) : [], state: "loading" });
     let cancelled = false;
     fetchPlaces(kind, position, 1500)
       .then(async (found) => {
         const list = found.length > 0 ? found : await fetchPlaces(kind, position, 4000);
         if (!cancelled) {
-          setPlaces({ kind, list: rankPlaces(list, position), state: "ready" });
+          setPlaces({ kind, origin: secondaryOrigin, list: rankPlaces(list, position), state: "ready" });
         }
       })
       .catch(() => {
         if (!cancelled) {
           setPlaces((prev) =>
-            prev?.kind === kind && prev.list.length > 0
+            prev?.kind === kind && prev.origin === secondaryOrigin && prev.list.length > 0
               ? { ...prev, state: "ready" }
-              : { kind, list: [], state: "error" },
+              : { kind, origin: secondaryOrigin, list: [], state: "error" },
           );
         }
       });
     return () => {
       cancelled = true;
     };
-    // Refetch on mode change, explicit refresh, or first position, not every GPS tick.
+    // Refetch when mode or location source changes, after explicit refresh,
+    // or when a manual location is picked. Do not refetch on every GPS tick.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, position === null, placesRefresh]);
+  }, [mode, secondaryOrigin, placesRefresh]);
 
   // Vibration cues: facing the target, and arriving within 50 m.
   useEffect(() => {
@@ -1707,13 +1714,13 @@ export default function App() {
           </section>
         )}
 
-        {mode !== "spati" && places && places.list.length > 1 && (
+        {activePlaces && activePlaces.list.length > 1 && (
           <section aria-label="Next nearest" className="mt-6">
             <h2 className={`text-sm font-bold uppercase tracking-wide ${mutedClasses}`}>
               Next nearest
             </h2>
             <ul className={`mt-2 divide-y rounded-2xl border ${cardClasses} ${lateNight ? "divide-[#362951]" : "divide-[#e5d9bd] dark:divide-[#362951]"}`}>
-              {places.list.slice(0, 5).map((place) => (
+              {activePlaces.list.slice(0, 5).map((place) => (
                 <li key={place.id}>
                   <button
                     type="button"
