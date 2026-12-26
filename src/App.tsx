@@ -441,6 +441,26 @@ export default function App() {
     hasTarget: target !== null,
     distanceM: target?.distanceM ?? null,
   });
+  const lookupState = mode === "spati"
+    ? data.kind
+    : places?.kind === mode ? places.state : undefined;
+  const radarStatus = pose === "arrived"
+    ? { header: "ARRIVED", badge: "You are basically there" }
+    : pose === "locked"
+      ? { header: "LOCKED", badge: "Locked on" }
+      : location.kind === "asking"
+        ? { header: "LOCATING", badge: "Finding your location" }
+        : location.kind === "denied"
+          ? { header: "NO LOCATION", badge: "Location unavailable" }
+          : position === null
+            ? { header: "STANDBY", badge: "Ready to search" }
+            : lookupState === "loading" || (mode === "spati" && refreshing)
+              ? { header: "SCANNING", badge: "Searching" }
+              : lookupState === "error"
+                ? { header: "LOAD FAILED", badge: "Could not load results" }
+                : lookupState === "ready"
+                  ? { header: "NO MATCH", badge: "No results nearby" }
+                  : { header: "STANDBY", badge: "Ready to search" };
   const panelPlan = planMotion({
     action: "panel",
     useCount: usage.panel ?? 0,
@@ -1180,7 +1200,7 @@ export default function App() {
               <span aria-hidden="true">◉</span> Späti Radar
             </h2>
             <span className="radar-status">
-              {pose === "arrived" ? "ARRIVED" : pose === "locked" ? "LOCKED" : "STANDBY"}
+              {radarStatus.header}
             </span>
           </div>
           <div className="radar-display">
@@ -1332,11 +1352,7 @@ export default function App() {
                       : "bg-[#e2d4f0] text-[#362951] dark:bg-[#362951] dark:text-[#d8c9a8]"
               }`}
             >
-              {pose === "arrived"
-                ? "You are basically there"
-                : pose === "locked"
-                  ? "Locked on"
-                  : "Searching"}
+              {radarStatus.badge}
             </span>
           </p>
           {target ? (
@@ -1408,15 +1424,15 @@ export default function App() {
               {location.kind === "denied" && location.message}
               {position !== null &&
                 mode !== "spati" &&
-                places?.state === "loading" &&
+                lookupState === "loading" &&
                 "Loading from OpenStreetMap..."}
               {position !== null &&
                 mode !== "spati" &&
-                places?.state === "error" &&
+                lookupState === "error" &&
                 "Could not load that from OpenStreetMap. Check your connection and try again."}
               {position !== null &&
                 mode !== "spati" &&
-                places?.state === "ready" &&
+                lookupState === "ready" &&
                 "None found nearby in OpenStreetMap."}
               {position !== null &&
                 mode === "spati" &&
@@ -1439,7 +1455,7 @@ export default function App() {
           {!target &&
             position !== null &&
             ((mode === "spati" && data.kind === "loading") ||
-              (mode !== "spati" && places?.state === "loading")) && (
+              (mode !== "spati" && lookupState === "loading")) && (
               <div className="mx-auto mt-4 min-h-[5.5rem] max-w-xs space-y-2" aria-hidden="true">
                 <span className="skeleton-line block h-5 w-3/4 rounded" />
                 <span className="skeleton-line block h-5 w-1/2 rounded" />
