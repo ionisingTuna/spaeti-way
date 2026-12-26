@@ -444,6 +444,15 @@ export default function App() {
     return picked ? { ...picked } : null;
   }, [position, mode, rankedPlaces, selectedId, override, ranked]);
 
+  const RadarTargetIcon = mode === "toilets" ? MapPin : mode === "atm" ? Banknote : Store;
+  const radarGuidance = !target
+    ? "Choose a target to use the compass."
+    : mode === "toilets"
+      ? "Follow the needle to the selected toilet."
+      : mode === "atm"
+        ? "Follow the needle to the selected cash machine."
+        : "The needle points straight at your Späti.";
+
   const parkOrigin = mode === "spati" && target
     ? JSON.stringify([target.id, target.lat, target.lon])
     : null;
@@ -1350,13 +1359,13 @@ export default function App() {
                     : "bg-[#21192f] text-[#f9ebd1] dark:bg-[#f9ebd1] dark:text-[#21192f]"
               }`}
             >
-              <Store className="h-5 w-5" aria-hidden="true" />
+              <RadarTargetIcon className="h-5 w-5" aria-hidden="true" />
             </span>
           </div>
           </div>
         </section>
         <p className="mt-1 text-center text-xs font-semibold text-[#f9ebd1]/85">
-          The needle points straight at your Späti.
+          {radarGuidance}
         </p>
           </div>
         <section aria-live="polite" className="target-panel self-center text-center">
