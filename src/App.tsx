@@ -166,6 +166,10 @@ interface TargetView {
   pinnedLabel?: string;
 }
 
+type ParkLookup =
+  | { origin: string; state: "loading" | "none" | "error" }
+  | { origin: string; state: "ready"; place: RankedPlace };
+
 interface OverrideTarget {
   id: string;
   name: string;
@@ -225,8 +229,7 @@ export default function App() {
     list: RankedPlace[];
     state: "loading" | "ready" | "error";
   } | null>(null);
-  const [park, setPark] = useState<RankedPlace | null>(null);
-  const [parkState, setParkState] = useState<"idle" | "loading" | "none" | "error">("idle");
+  const [parkLookup, setParkLookup] = useState<ParkLookup | null>(null);
   const [override, setOverride] = useState<OverrideTarget | null>(null);
   const [meet, setMeet] = useState<MeetState | null>(null);
   const [meetExpired, setMeetExpired] = useState(false);
@@ -428,6 +431,13 @@ export default function App() {
     const picked = ranked.find((spati) => spati.id === selectedId) ?? ranked[0];
     return picked ? { ...picked } : null;
   }, [position, mode, places, selectedId, override, ranked]);
+
+  const parkOrigin = mode === "spati" && target
+    ? JSON.stringify([target.id, target.lat, target.lon])
+    : null;
+  const activePark = parkLookup?.origin === parkOrigin ? parkLookup : null;
+  const park = activePark?.state === "ready" ? activePark.place : null;
+  const parkState = activePark?.state;
 
   const relativeDeg =
     target && heading !== null ? signedTurn(heading, target.bearingDeg) : null;
@@ -1016,24 +1026,24 @@ export default function App() {
   );
 
   const findPark = useCallback(async () => {
-    if (!target) return;
-    setParkState("loading");
+    if (!target || !parkOrigin || parkState === "loading") return;
+    const pending: ParkLookup = { origin: parkOrigin, state: "loading" };
+    setParkLookup(pending);
+    const finish = (result: ParkLookup) => {
+      setParkLookup((current) => current === pending ? result : current);
+    };
     const centre = { lat: target.lat, lon: target.lon };
     try {
       const cached = loadPlaceCache("park", centre);
       const found = cached ?? (await fetchPlaces("park", centre, 1200));
-      const rankedParks = rankPlaces(found, centre);
-      if (rankedParks.length === 0) {
-        setPark(null);
-        setParkState("none");
-      } else {
-        setPark(rankedParks[0]);
-        setParkState("idle");
-      }
+      const place = rankPlaces(found, centre)[0];
+      finish(place
+        ? { origin: parkOrigin, state: "ready", place }
+        : { origin: parkOrigin, state: "none" });
     } catch {
-      setParkState("error");
+      finish({ origin: parkOrigin, state: "error" });
     }
-  }, [target]);
+  }, [target, parkOrigin, parkState]);
 
   const openMore = useCallback(() => {
     setShowMore(true);
@@ -1834,6 +1844,7 @@ export default function App() {
                     <button
                       type="button"
                       className={`flex min-h-12 items-center justify-center gap-2 rounded-full border px-3 font-medium ${lateNight ? "border-[#715e8b]" : "border-[#d8c9a8] dark:border-[#715e8b]"}`}
+                      disabled={parkState === "loading"}
                       onClick={() => void findPark()}
                     >
                       <TreePine className="h-4 w-4" aria-hidden="true" />
