@@ -181,6 +181,29 @@ describe("fetch deadlines", () => {
     vi.useRealTimers();
   });
 
+  it("fetchPlaces retries when the first endpoint stalls after the headers", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchFn = vi.fn()
+        .mockImplementationOnce(async (_url: string, init?: RequestInit) => ({
+          ok: true,
+          json: () => new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+          }),
+        }))
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ elements: [{ type: "node", id: 1, lat: 52.52, lon: 13.4 }] }),
+        });
+      const pending = fetchPlaces("toilets", { lat: 52.52, lon: 13.4 }, 1000, fetchFn as typeof fetch, store({}));
+      await vi.advanceTimersByTimeAsync(15001);
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+      await expect(pending).resolves.toEqual([expect.objectContaining({ kind: "toilets", id: "node/1" })]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("fetchPlaces tries the second endpoint after a failure", async () => {
     const fetchFn = vi
       .fn()
