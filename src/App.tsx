@@ -79,7 +79,7 @@ import {
 } from "./lib/personal";
 import { facingCue, headingUnreliable, nearCue, tickIntervalMs } from "./lib/cues";
 import { stepSmoothedHeading } from "./lib/compass";
-import { RING_DISTANCES_M, ringFraction, ringPoint } from "./lib/rings";
+import { RING_DISTANCES_M, RING_MAX_M, ringFraction, ringPoint } from "./lib/rings";
 import {
   fetchWeather,
   loadWeatherCache,
@@ -467,6 +467,7 @@ export default function App() {
       ? normalizeHeading(target.bearingDeg - heading)
       : target.bearingDeg
     : 0;
+  const northMark = ringPoint(RING_MAX_M, -(heading ?? 0));
   // Principle 4, pose to pose: searching, locked, arrived.
   const pose = derivePose({
     hasTarget: target !== null,
@@ -1282,7 +1283,8 @@ export default function App() {
           ))}
           <span
             aria-hidden="true"
-            className={`absolute left-1/2 top-[6%] -translate-x-1/2 text-base font-black ${mutedClasses}`}
+            className={`absolute -translate-x-1/2 -translate-y-1/2 text-base font-black ${mutedClasses}`}
+            style={{ left: `${50 + northMark.x * 38}%`, top: `${50 + northMark.y * 38}%` }}
           >
             N
           </span>
